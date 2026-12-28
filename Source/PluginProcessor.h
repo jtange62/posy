@@ -1,0 +1,76 @@
+#pragma once
+
+#include "ParamIds.h"
+#include "Performer.h"
+#include "Presets.h"
+#include "Synth.h"
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_audio_utils/juce_audio_utils.h>
+#include <juce_dsp/juce_dsp.h>
+
+#include <array>
+#include <vector>
+
+class PosyProcessor final : public juce::AudioProcessor
+{
+public:
+    PosyProcessor();
+
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override {}
+    bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+
+    const juce::String getName() const override { return "Posy"; }
+    bool acceptsMidi() const override           { return true; }
+    bool producesMidi() const override          { return true; }
+    bool isMidiEffect() const override          { return false; }
+    double getTailLengthSeconds() const override { return 4.0; }
+
+    int getNumPrograms() override                             { return 1; }
+    int getCurrentProgram() override                          { return 0; }
+    void setCurrentProgram (int) override                     {}
+    const juce::String getProgramName (int) override          { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+
+    void getStateInformation (juce::MemoryBlock& destData) override;
+    void setStateInformation (const void* data, int sizeInBytes) override;
+
+    /** Sets every setting from a preset and remembers it as the one loaded. */
+    void applyPreset (const posy::Preset&, bool isUserPreset);
+    /** Notes which preset the settings came from; an empty name means none. */
+    void setLoadedPreset (const juce::String& name, bool isUserPreset);
+    juce::String loadedPresetName() const;
+    bool loadedPresetIsUser() const;
+    posy::PresetValues currentValues() const;
+    /** True if the settings are still what the preset holds. */
+    bool matches (const posy::PresetValues&) const;
+
+    juce::AudioProcessorValueTreeState apvts;
+    juce::MidiKeyboardState keyboardState;   // keys from the on-screen keyboard and from the host
+    posy::Performer performer;
+
+private:
+    static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+    posy::PerformSettings readPerformSettings() const;
+    float param (const char* id) const;
+    void processDelay (juce::AudioBuffer<float>&, double bpm);
+
+    posy::SynthSettings synthSettings;
+    juce::Synthesiser synth;
+    juce::MidiBuffer chordMidi;
+
+    juce::dsp::Chorus<float> chorus;
+    juce::Reverb reverb;
+
+    std::array<std::vector<float>, 2> delayBuffer;
+    std::array<float, 2> delayDamp {};
+    int delayWrite = 0;
+    juce::SmoothedValue<float> delayMix, gain;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PosyProcessor)
+};

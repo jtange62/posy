@@ -1,0 +1,342 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+
+namespace
+{
+    constexpr int numVoices = 24;
+    constexpr double arpStepBeats[] = { 1.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0, 0.125 };
+
+    juce::ParameterID pid (const char* id) { return { id, 1 }; }
+}
+
+PosyProcessor::PosyProcessor()
+    : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts (*this, nullptr, "PosyState", createLayout())
+{
+    for (int i = 0; i < numVoices; ++i)
+        synth.addVoice (new posy::PosyVoice (synthSettings));
+
+    synth.addSound (new posy::PosySound());
+    setLoadedPreset ("Init", false);
+}
+
+//==============================================================================
+// The loaded preset is kept in the saved state, so a project reopens showing it.
+void PosyProcessor::setLoadedPreset (const juce::String& name, bool isUserPreset)
+{
+    apvts.state.setProperty ("presetName", name, nullptr);
+    apvts.state.setProperty ("presetIsUser", isUserPreset, nullptr);
+}
+
+juce::String PosyProcessor::loadedPresetName() const
+{
+    return apvts.state.getProperty ("presetName").toString();
+}
+
+bool PosyProcessor::loadedPresetIsUser() const
+{
+    return (bool) apvts.state.getProperty ("presetIsUser");
+}
+
+void PosyProcessor::applyPreset (const posy::Preset& preset, bool isUserPreset)
+{
+    for (const auto& [id, value] : preset.values)
+    {
+        if (auto* parameter = apvts.getParameter (id))
+        {
+            const float target = parameter->convertTo0to1 (value);
+
+            if (std::abs (target - parameter->getValue()) > 1.0e-6f)
+            {
+                parameter->beginChangeGesture();
+                parameter->setValueNotifyingHost (target);
+                parameter->endChangeGesture();
+            }
+        }
+    }
+
+    setLoadedPreset (preset.name, isUserPreset);
+}
+
+posy::PresetValues PosyProcessor::currentValues() const
+{
+    auto values = posy::defaultPresetValues();
+
+    for (auto& [id, value] : values)
+        if (auto* parameter = apvts.getParameter (id))
+            value = parameter->convertFrom0to1 (parameter->getValue());
+
+    return values;
+}
+
+bool PosyProcessor::matches (const posy::PresetValues& values) const
+{
+    for (const auto& [id, value] : values)
+        if (auto* parameter = apvts.getParameter (id))
+            if (std::abs (parameter->convertTo0to1 (value) - parameter->getValue()) > 1.0e-4f)
+                return false;
+
+    return true;
+}
+
+juce::AudioProcessorValueTreeState::ParameterLayout PosyProcessor::createLayout()
+{
+    using Choice = juce::AudioParameterChoice;
+    using Bool = juce::AudioParameterBool;
+    using Float = juce::AudioParameterFloat;
+    using Range = juce::NormalisableRange<float>;
+
+    juce::StringArray sounds;
+    for (const auto& preset : posy::soundPresets)
+        sounds.add (preset.name);
+
+    const auto percent = juce::AudioParameterFloatAttributes().withStringFromValueFunction (
+        [] (float v, int) { return juce::String (juce::roundToInt (v * 100.0f)) + " %"; });
+    const auto trim = juce::AudioParameterFloatAttributes().withStringFromValueFunction (
+        [] (float v, int) { return (v > 0.0f ? "+" : "") + juce::String (juce::roundToInt (v * 100.0f)); });
+
+    juce::AudioProcessorValueTreeState::ParameterLayout layout;
+
+    layout.add (std::make_unique<Choice> (pid (ids::sound), "Sound", sounds, 0));
+
+    layout.add (std::make_unique<Choice> (pid (ids::quality), "Chord Type",
+                                          juce::StringArray { "Auto", "Major", "Minor", "Sus", "Dim" }, 0));
+    layout.add (std::make_unique<Bool> (pid (ids::ext6), "Add 6", false));
+    layout.add (std::make_unique<Bool> (pid (ids::extMin7), "Add m7", false));
+    layout.add (std::make_unique<Bool> (pid (ids::extMaj7), "Add M7", false));
+    layout.add (std::make_unique<Bool> (pid (ids::ext9), "Add 9", false));
+
+    layout.add (std::make_unique<Float> (pid (ids::voicing), "Voicing", Range (0.0f, 1.0f), 0.5f, percent));
+    layout.add (std::make_unique<Choice> (pid (ids::voicingMode), "Voicing Mode",
+                                          juce::StringArray { "Voice-lead", "Follow key" }, 0));
+    layout.add (std::make_unique<Choice> (pid (ids::spread), "Spread",
+                                          juce::StringArray { "Close", "Open", "Wide" }, 0));
+    layout.add (std::make_unique<Bool> (pid (ids::bass), "Bass Note", true));
+
+    layout.add (std::make_unique<Bool> (pid (ids::keyLock), "Key Lock", false));
+    layout.add (std::make_unique<Choice> (pid (ids::keyRoot), "Key",
+                                          juce::StringArray { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B" }, 0));
+    layout.add (std::make_unique<Choice> (pid (ids::scale), "Scale",
+                                          juce::StringArray { "Major", "Minor", "Dorian", "Mixolydian", "Lydian", "Phrygian", "Harmonic minor" }, 0));
+
+    layout.add (std::make_unique<Choice> (pid (ids::mode), "Play Mode",
+                                          juce::StringArray { "Chord", "Strum", "Arp" }, 0));
+    layout.add (std::make_unique<Float> (pid (ids::strum), "Strum Time", Range (5.0f, 150.0f, 1.0f), 35.0f,
+                                         juce::AudioParameterFloatAttributes().withLabel ("ms")));
+    layout.add (std::make_unique<Choice> (pid (ids::arpPattern), "Arp Pattern",
+                                          juce::StringArray { "Up", "Down", "Up-down", "Random" }, 0));
+    layout.add (std::make_unique<Choice> (pid (ids::arpRate), "Arp Rate",
+                                          juce::StringArray { "1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32" }, 3));
+    layout.add (std::make_unique<Choice> (pid (ids::arpOctaves), "Arp Octaves",
+                                          juce::StringArray { "1 oct", "2 oct", "3 oct" }, 0));
+    layout.add (std::make_unique<Bool> (pid (ids::keyswitches), "Keyswitches", true));
+
+    layout.add (std::make_unique<Float> (pid (ids::tone), "Tone", Range (-1.0f, 1.0f), 0.0f, trim));
+    layout.add (std::make_unique<Float> (pid (ids::attack), "Attack", Range (-1.0f, 1.0f), 0.0f, trim));
+    layout.add (std::make_unique<Float> (pid (ids::release), "Release", Range (-1.0f, 1.0f), 0.0f, trim));
+    layout.add (std::make_unique<Float> (pid (ids::chorus), "Chorus", Range (0.0f, 1.0f), 0.25f, percent));
+    layout.add (std::make_unique<Float> (pid (ids::delay), "Delay", Range (0.0f, 1.0f), 0.0f, percent));
+    layout.add (std::make_unique<Float> (pid (ids::reverb), "Reverb", Range (0.0f, 1.0f), 0.3f, percent));
+    layout.add (std::make_unique<Float> (pid (ids::volume), "Volume", Range (-36.0f, 6.0f, 0.1f), -6.0f,
+                                         juce::AudioParameterFloatAttributes().withLabel ("dB")));
+
+    return layout;
+}
+
+float PosyProcessor::param (const char* id) const
+{
+    return apvts.getRawParameterValue (id)->load (std::memory_order_relaxed);
+}
+
+posy::PerformSettings PosyProcessor::readPerformSettings() const
+{
+    const auto index = [this] (const char* id) { return juce::roundToInt (param (id)); };
+    const auto isOn = [this] (const char* id) { return param (id) > 0.5f; };
+
+    posy::PerformSettings s;
+    s.spec.quality = (posy::Quality) index (ids::quality);
+    s.spec.extensions = (isOn (ids::ext6) ? posy::ext6 : 0u)
+                      | (isOn (ids::extMin7) ? posy::extMin7 : 0u)
+                      | (isOn (ids::extMaj7) ? posy::extMaj7 : 0u)
+                      | (isOn (ids::ext9) ? posy::ext9 : 0u);
+    s.spec.keyLock = isOn (ids::keyLock);
+    s.spec.keyRoot = index (ids::keyRoot);
+    s.spec.scale = (posy::Scale) index (ids::scale);
+    s.spec.voicingMode = (posy::VoicingMode) index (ids::voicingMode);
+    s.spec.voicing = param (ids::voicing);
+    s.spec.spread = (posy::Spread) index (ids::spread);
+    s.spec.bass = isOn (ids::bass);
+
+    s.mode = (posy::PerformMode) index (ids::mode);
+    s.strumMs = param (ids::strum);
+    s.arpPattern = (posy::ArpPattern) index (ids::arpPattern);
+    s.arpStepBeats = arpStepBeats[juce::jlimit (0, 5, index (ids::arpRate))];
+    s.arpOctaves = index (ids::arpOctaves) + 1;
+    s.keyswitches = isOn (ids::keyswitches);
+    return s;
+}
+
+bool PosyProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+{
+    const auto& out = layouts.getMainOutputChannelSet();
+    return out == juce::AudioChannelSet::mono() || out == juce::AudioChannelSet::stereo();
+}
+
+void PosyProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
+{
+    synth.setCurrentPlaybackSampleRate (sampleRate);
+    performer.reset();
+    keyboardState.reset();
+
+    const juce::dsp::ProcessSpec spec { sampleRate, (juce::uint32) juce::jmax (1, samplesPerBlock),
+                                        (juce::uint32) juce::jmax (1, getTotalNumOutputChannels()) };
+    chorus.prepare (spec);
+    chorus.setRate (0.5f);
+    chorus.setDepth (0.2f);
+    chorus.setCentreDelay (9.0f);
+    chorus.setFeedback (0.0f);
+    chorus.reset();
+
+    reverb.setSampleRate (sampleRate);
+    reverb.reset();
+
+    for (auto& channel : delayBuffer)
+        channel.assign ((size_t) (sampleRate * 2.0) + 1, 0.0f);
+    delayDamp.fill (0.0f);
+    delayWrite = 0;
+
+    delayMix.reset (sampleRate, 0.05);
+    delayMix.setCurrentAndTargetValue (param (ids::delay));
+    gain.reset (sampleRate, 0.05);
+    gain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (param (ids::volume)));
+}
+
+void PosyProcessor::processDelay (juce::AudioBuffer<float>& buffer, double bpm)
+{
+    const int numSamples = buffer.getNumSamples();
+    const int numChannels = juce::jmin (2, buffer.getNumChannels());
+    const int size = (int) delayBuffer[0].size();
+
+    delayMix.setTargetValue (param (ids::delay));
+
+    if (size < 2 || (! delayMix.isSmoothing() && delayMix.getTargetValue() <= 0.0f))
+    {
+        // Delay is off: keep the lines empty so no stale echo comes back later.
+        if (size >= 2 && (delayDamp[0] != 0.0f || delayDamp[1] != 0.0f))
+        {
+            for (auto& channel : delayBuffer)
+                std::fill (channel.begin(), channel.end(), 0.0f);
+            delayDamp.fill (0.0f);
+        }
+        return;
+    }
+
+    // Dotted eighth on the left, quarter note on the right.
+    const double beat = 60.0 / bpm * getSampleRate();
+    const std::array<int, 2> time { juce::jlimit (1, size - 1, (int) (beat * 0.75)),
+                                    juce::jlimit (1, size - 1, (int) beat) };
+    constexpr float feedback = 0.38f;
+
+    for (int i = 0; i < numSamples; ++i)
+    {
+        const float mix = delayMix.getNextValue();
+
+        for (int ch = 0; ch < numChannels; ++ch)
+        {
+            auto& line = delayBuffer[(size_t) ch];
+            float* data = buffer.getWritePointer (ch);
+
+            const float echo = line[(size_t) ((delayWrite - time[(size_t) ch] + size) % size)];
+            delayDamp[(size_t) ch] += 0.35f * (echo - delayDamp[(size_t) ch]);
+            line[(size_t) delayWrite] = data[i] + delayDamp[(size_t) ch] * feedback;
+            data[i] += echo * mix * 0.6f;
+        }
+
+        delayWrite = (delayWrite + 1) % size;
+    }
+}
+
+void PosyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    juce::ScopedNoDenormals noDenormals;
+    const int numSamples = buffer.getNumSamples();
+    buffer.clear();
+
+    // Merge in keys clicked on the on-screen keyboard.
+    keyboardState.processNextMidiBuffer (midi, 0, numSamples, true);
+
+    double bpm = 120.0;
+    if (auto* hostPlayHead = getPlayHead())
+        if (const auto position = hostPlayHead->getPosition())
+            if (const auto hostBpm = position->getBpm())
+                bpm = juce::jlimit (20.0, 400.0, *hostBpm);
+
+    // Keys in, chord notes out.
+    chordMidi.clear();
+    performer.process (midi, chordMidi, numSamples, getSampleRate(), bpm, readPerformSettings());
+
+    synthSettings.sound = juce::roundToInt (param (ids::sound));
+    synthSettings.tone = param (ids::tone);
+    synthSettings.attackTrim = param (ids::attack);
+    synthSettings.releaseTrim = param (ids::release);
+    synth.renderNextBlock (buffer, chordMidi, 0, numSamples);
+
+    chorus.setMix (param (ids::chorus) * 0.6f);
+    juce::dsp::AudioBlock<float> block (buffer);
+    chorus.process (juce::dsp::ProcessContextReplacing<float> (block));
+
+    processDelay (buffer, bpm);
+
+    const float reverbAmount = param (ids::reverb);
+    juce::Reverb::Parameters reverbParams;
+    reverbParams.roomSize = 0.72f;
+    reverbParams.damping = 0.45f;
+    reverbParams.width = 1.0f;
+    reverbParams.wetLevel = 0.3f * reverbAmount;
+    reverbParams.dryLevel = 0.5f * (1.0f - 0.25f * reverbAmount);
+    reverb.setParameters (reverbParams);
+
+    if (buffer.getNumChannels() >= 2)
+        reverb.processStereo (buffer.getWritePointer (0), buffer.getWritePointer (1), numSamples);
+    else if (buffer.getNumChannels() == 1)
+        reverb.processMono (buffer.getWritePointer (0), numSamples);
+
+    // Output level, then a soft clip so big chords can't run away.
+    gain.setTargetValue (juce::Decibels::decibelsToGain (param (ids::volume)));
+
+    for (int i = 0; i < numSamples; ++i)
+    {
+        const float g = gain.getNextValue();
+        for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+        {
+            float* data = buffer.getWritePointer (ch);
+            data[i] = std::tanh (data[i] * g);
+        }
+    }
+
+    // The generated chord notes also leave the plugin as MIDI, to drive other instruments.
+    midi.swapWith (chordMidi);
+}
+
+juce::AudioProcessorEditor* PosyProcessor::createEditor()
+{
+    return new PosyEditor (*this);
+}
+
+void PosyProcessor::getStateInformation (juce::MemoryBlock& destData)
+{
+    if (const auto xml = apvts.copyState().createXml())
+        copyXmlToBinary (*xml, destData);
+}
+
+void PosyProcessor::setStateInformation (const void* data, int sizeInBytes)
+{
+    if (const auto xml = getXmlFromBinary (data, sizeInBytes))
+        if (xml->hasTagName (apvts.state.getType()))
+            apvts.replaceState (juce::ValueTree::fromXml (*xml));
+}
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new PosyProcessor();
+}

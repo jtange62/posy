@@ -1,0 +1,1148 @@
+//! The window: chord pads, play controls, knobs, keyboard and the preset bar.
+
+use crate::audio::{self, AudioOutput};
+use crate::chord::{chord_name, note_name, pitch_class_name, Quality, Scale, Spread, VoicingMode};
+use crate::engine::{ArpRate, Msg, Params};
+use crate::midi::{self, MidiInputs};
+use crate::performer::{keyswitch_index, ArpPattern, Display, KeyEvent, PlayMode, KEYSWITCH_HIGH, KEYSWITCH_LOW};
+use crate::presets::{self, Preset, Session};
+use crate::synth::SOUNDS;
+use eframe::egui::{
+    self, pos2, vec2, Align2, Color32, FontFamily, FontId, Key, Pos2, Rect, Rounding, Sense, Shape, Stroke, Vec2,
+};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub const WINDOW_SIZE: [f32; 2] = [940.0, 624.0];
+
+const BACKGROUND: Color32 = Color32::from_rgb(0x15, 0x17, 0x1d);
+const PANEL: Color32 = Color32::from_rgb(0x1e, 0x21, 0x29);
+const EDGE: Color32 = Color32::from_rgb(0x2c, 0x30, 0x3b);
+const PAD: Color32 = Color32::from_rgb(0x2a, 0x2e, 0x39);
+const TEXT: Color32 = Color32::from_rgb(0xef, 0xe6, 0xd5);
+const MUTED: Color32 = Color32::from_rgb(0x8b, 0x90, 0xa0);
+/// Chord type.
+const CORAL: Color32 = Color32::from_rgb(0xff, 0x7a, 0x59);
+/// Extensions.
+const TEAL: Color32 = Color32::from_rgb(0x4f, 0xd1, 0xb5);
+/// Sounding notes.
+const GOLD: Color32 = Color32::from_rgb(0xff, 0xc8, 0x57);
+
+const PAD_LABELS: [&str; 8] = ["Maj", "Min", "Sus", "Dim", "6", "m7", "M7", "9"];
+const PAD_KEY_HINTS: [&str; 8] = ["C2", "D2", "E2", "F2", "G2", "A2", "B2", "C3"];
+const PAD_QUALITIES: [Quality; 4] = [Quality::Major, Quality::Minor, Quality::Sus, Quality::Dim];
+
+const FIRST_KEY: u8 = 36;
+const LAST_KEY: u8 = 96;
+
+fn regular(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Proportional)
+}
+
+fn bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("bold".into()))
+}
+
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let lerp = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(lerp(a.r(), b.r()), lerp(a.g(), b.g()), lerp(a.b(), b.b()))
+}
+
+fn brighter(c: Color32, amount: f32) -> Color32 {
+    mix(c, Color32::WHITE, amount)
+}
+
+fn darker(c: Color32, amount: f32) -> Color32 {
+    mix(c, Color32::BLACK, amount)
+}
+
+/// A line style. (`Stroke::new` takes `impl Into<f32>`, which makes bare float literals ambiguous.)
+fn stroke(width: f32, colour: Color32) -> Stroke {
+    Stroke { width, color: colour }
+}
+
+fn is_black_key(note: u8) -> bool {
+    matches!(note % 12, 1 | 3 | 6 | 8 | 10)
+}
+
+/// Which preset is loaded.
+#[derive(Clone, Debug, PartialEq)]
+struct Current {
+    name: String,
+    user: bool,
+}
+
+enum Dialog {
+    None,
+    SaveAs { name: String, focus: bool },
+    ConfirmDelete,
+}
+
+pub struct PosyApp {
+    messages: Sender<Msg>,
+    display: Arc<Mutex<Display>>,
+    audio: Result<AudioOutput, String>,
+    midi: MidiInputs,
+
+    params: Params,
+    sent_params: Option<Params>,
+    tempo: f64,
+    sent_tempo: f64,
+
+    factory: Vec<Preset>,
+    user: Vec<Preset>,
+    current: Option<Current>,
+    /// The settings of the loaded preset, to tell whether it has been changed.
+    loaded: Params,
+    dialog: Dialog,
+    status: Option<(String, Instant)>,
+
+    mouse_note: Option<u8>,
+    key_notes: HashMap<Key, u8>,
+    key_pads: [bool; 8],
+    octave: i32,
+
+    screenshot: Option<PathBuf>,
+    /// With `--screenshot`: also open the save dialog, to check how it looks.
+    screenshot_dialog: bool,
+    frame: u64,
+}
+
+impl PosyApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, screenshot: Option<PathBuf>, screenshot_dialog: bool) -> Self {
+        set_up_style(&cc.egui_ctx);
+
+        let (messages, receiver) = channel();
+        let display = Arc::new(Mutex::new(Display::default()));
+        let audio = audio::start(receiver, display.clone());
+        let midi = midi::connect_all(&messages);
+
+        let factory = presets::factory();
+        let user = presets::user_dir().map(|dir| presets::load_dir(&dir)).unwrap_or_default();
+
+        let mut app = Self {
+            messages,
+            display,
+            audio,
+            midi,
+            params: Params::default(),
+            sent_params: None,
+            tempo: 120.0,
+            sent_tempo: 0.0,
+            loaded: factory[0].params,
+            current: Some(Current { name: factory[0].name.clone(), user: false }),
+            factory,
+            user,
+            dialog: Dialog::None,
+            status: None,
+            mouse_note: None,
+            key_notes: HashMap::new(),
+            key_pads: [false; 8],
+            octave: 0,
+            screenshot,
+            screenshot_dialog,
+            frame: 0,
+        };
+
+        // Pick up where the last session left off. Screenshot runs always start clean.
+        if app.screenshot.is_none() {
+            if let Some(session) = presets::load_session() {
+                app.params = session.params;
+                app.tempo = session.tempo;
+                app.current = session.preset.map(|name| Current { name, user: session.preset_is_user });
+                app.loaded = app.current_preset().map(|p| p.params).unwrap_or(session.params);
+                if app.current_preset().is_none() {
+                    app.current = None;
+                }
+            }
+        }
+
+        app
+    }
+
+    fn send(&self, msg: Msg) {
+        let _ = self.messages.send(msg);
+    }
+
+    fn say(&mut self, text: impl Into<String>) {
+        self.status = Some((text.into(), Instant::now()));
+    }
+
+    // ---------------------------------------------------------------- presets
+
+    fn current_preset(&self) -> Option<&Preset> {
+        let current = self.current.as_ref()?;
+        let list = if current.user { &self.user } else { &self.factory };
+        list.iter().find(|p| p.name == current.name)
+    }
+
+    fn is_modified(&self) -> bool {
+        self.current.is_some() && self.params != self.loaded
+    }
+
+    fn apply(&mut self, preset: Preset, user: bool) {
+        self.params = preset.params;
+        self.loaded = preset.params;
+        self.current = Some(Current { name: preset.name, user });
+    }
+
+    /// Steps through factory presets, then the user's, wrapping round.
+    fn step_preset(&mut self, direction: i32) {
+        let all: Vec<(bool, &Preset)> =
+            self.factory.iter().map(|p| (false, p)).chain(self.user.iter().map(|p| (true, p))).collect();
+        if all.is_empty() {
+            return;
+        }
+
+        let position = self
+            .current
+            .as_ref()
+            .and_then(|current| all.iter().position(|(user, p)| *user == current.user && p.name == current.name));
+        let next = match position {
+            Some(i) => (i as i32 + direction).rem_euclid(all.len() as i32) as usize,
+            None => 0,
+        };
+        let (user, preset) = (all[next].0, all[next].1.clone());
+        self.apply(preset, user);
+    }
+
+    fn reload_user_presets(&mut self) {
+        self.user = presets::user_dir().map(|dir| presets::load_dir(&dir)).unwrap_or_default();
+    }
+
+    fn save_as(&mut self, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        let Some(dir) = presets::user_dir() else {
+            self.say("Could not find a folder to save presets in");
+            return;
+        };
+
+        // Saving over an existing preset keeps that preset's exact name.
+        let name = self.user.iter().find(|p| p.name.eq_ignore_ascii_case(name)).map_or(name, |p| p.name.as_str());
+        let preset = Preset { name: name.to_string(), params: self.params };
+
+        match presets::save(&dir, &preset) {
+            Ok(path) => {
+                self.reload_user_presets();
+                self.loaded = preset.params;
+                self.current = Some(Current { name: preset.name, user: true });
+                self.say(format!("Saved to {}", path.display()));
+            }
+            Err(e) => self.say(format!("Could not save the preset: {e}")),
+        }
+    }
+
+    fn delete_current(&mut self) {
+        let Some(current) = self.current.clone().filter(|c| c.user) else { return };
+        let Some(dir) = presets::user_dir() else { return };
+
+        match presets::delete(&dir, &current.name) {
+            Ok(()) => {
+                self.reload_user_presets();
+                self.current = None;
+                self.say(format!("Deleted \"{}\"", current.name));
+            }
+            Err(e) => self.say(format!("Could not delete the preset: {e}")),
+        }
+    }
+
+    // ------------------------------------------------------------------ input
+
+    fn release_computer_keys(&mut self) {
+        let notes: Vec<u8> = self.key_notes.drain().map(|(_, note)| note).collect();
+        for note in notes {
+            self.send(Msg::Key(KeyEvent::Up { note }));
+        }
+        for index in 0..8 {
+            if std::mem::take(&mut self.key_pads[index]) {
+                self.send(Msg::Key(KeyEvent::Pad { index, down: false }));
+            }
+        }
+    }
+
+    /// Computer keyboard: A to L and the row above play notes, 1 to 8 hold the pads, Z and X shift octave.
+    fn handle_computer_keys(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|i| i.focused) {
+            self.release_computer_keys();
+            return;
+        }
+
+        let typing = ctx.wants_keyboard_input();
+        let events = ctx.input(|i| i.events.clone());
+
+        for event in events {
+            let egui::Event::Key { key, pressed, repeat, modifiers, .. } = event else { continue };
+            if repeat {
+                continue;
+            }
+
+            if !pressed {
+                if let Some(note) = self.key_notes.remove(&key) {
+                    self.send(Msg::Key(KeyEvent::Up { note }));
+                }
+                if let Some(index) = pad_for_key(key) {
+                    if std::mem::take(&mut self.key_pads[index]) {
+                        self.send(Msg::Key(KeyEvent::Pad { index, down: false }));
+                    }
+                }
+                continue;
+            }
+
+            if typing || modifiers.any() {
+                continue;
+            }
+
+            if let Some(semitone) = semitone_for_key(key) {
+                let note = (60 + 12 * self.octave + semitone).clamp(0, 127) as u8;
+                self.key_notes.insert(key, note);
+                self.send(Msg::Key(KeyEvent::Down { note, velocity: 100 }));
+            } else if let Some(index) = pad_for_key(key) {
+                self.key_pads[index] = true;
+                self.send(Msg::Key(KeyEvent::Pad { index, down: true }));
+            } else if key == Key::Z {
+                self.octave = (self.octave - 1).max(-2);
+            } else if key == Key::X {
+                self.octave = (self.octave + 1).min(2);
+            }
+        }
+    }
+
+    // --------------------------------------------------------------- painting
+
+    fn header(&mut self, ui: &mut egui::Ui) {
+        let painter = ui.painter().clone();
+        painter.text(pos2(20.0, 30.0), Align2::LEFT_CENTER, "posy", bold(28.0), TEXT);
+        painter.circle_filled(pos2(89.5, 37.5), 3.5, CORAL);
+        painter.text(pos2(104.0, 32.0), Align2::LEFT_CENTER, "one-key chords", regular(12.0), MUTED);
+
+        let row = Rect::from_min_size(pos2(16.0, 16.0), vec2(908.0, 28.0));
+        let scale_rect = Rect::from_min_max(pos2(row.right() - 150.0, row.top()), row.right_bottom());
+        let key_rect = Rect::from_min_size(pos2(scale_rect.left() - 72.0, row.top()), vec2(64.0, 28.0));
+        let lock_rect = Rect::from_min_size(pos2(key_rect.left() - 100.0, row.top()), vec2(92.0, 28.0));
+        let sound_rect = Rect::from_min_size(pos2(lock_rect.left() - 198.0, row.top()), vec2(170.0, 28.0));
+
+        painter.text(sound_rect.left_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, "SOUND", bold(11.0), MUTED);
+
+        let sounds: Vec<(usize, &str)> = SOUNDS.iter().enumerate().map(|(i, s)| (i, s.name)).collect();
+        combo(ui, sound_rect, "sound", &mut self.params.sound, &sounds);
+        ui.put(lock_rect, egui::Checkbox::new(&mut self.params.key_lock, "Key lock"));
+        let keys: Vec<(i32, &str)> = (0..12).map(|pc| (pc, pitch_class_name(pc))).collect();
+        combo(ui, key_rect, "key", &mut self.params.key_root, &keys);
+        let scales: Vec<(Scale, &str)> = Scale::ALL.iter().map(|&s| (s, s.label())).collect();
+        combo(ui, scale_rect, "scale", &mut self.params.scale, &scales);
+    }
+
+    fn preset_bar(&mut self, ui: &mut egui::Ui) {
+        let painter = ui.painter().clone();
+        let top = 62.0;
+        let cell = |x: f32, width: f32| Rect::from_min_size(pos2(x, top), vec2(width, 28.0));
+
+        painter.text(pos2(20.0, top + 14.0), Align2::LEFT_CENTER, "PRESET", bold(11.0), MUTED);
+
+        if flat_button(ui, cell(74.0, 28.0), "<", false, true) {
+            self.step_preset(-1);
+        }
+
+        // The preset list, factory first.
+        let title = match &self.current {
+            Some(current) if self.is_modified() => format!("{} *", current.name),
+            Some(current) => current.name.clone(),
+            None => "Unsaved settings".into(),
+        };
+        let mut chosen: Option<(Preset, bool)> = None;
+        let list_rect = cell(106.0, 250.0);
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(list_rect), |ui| {
+            egui::ComboBox::from_id_salt("preset").width(list_rect.width()).height(420.0).selected_text(title).show_ui(
+                ui,
+                |ui| {
+                    ui.label(egui::RichText::new("FACTORY").font(bold(11.0)).color(MUTED));
+                    for preset in &self.factory {
+                        let selected = self.current.as_ref().is_some_and(|c| !c.user && c.name == preset.name);
+                        if ui.selectable_label(selected, &preset.name).clicked() {
+                            chosen = Some((preset.clone(), false));
+                        }
+                    }
+                    ui.separator();
+                    ui.label(egui::RichText::new("YOURS").font(bold(11.0)).color(MUTED));
+                    if self.user.is_empty() {
+                        ui.label(egui::RichText::new("None saved yet").color(MUTED));
+                    }
+                    for preset in &self.user {
+                        let selected = self.current.as_ref().is_some_and(|c| c.user && c.name == preset.name);
+                        if ui.selectable_label(selected, &preset.name).clicked() {
+                            chosen = Some((preset.clone(), true));
+                        }
+                    }
+                },
+            );
+        });
+        if let Some((preset, user)) = chosen {
+            self.apply(preset, user);
+        }
+
+        if flat_button(ui, cell(360.0, 28.0), ">", false, true) {
+            self.step_preset(1);
+        }
+
+        let on_user_preset = self.current.as_ref().is_some_and(|c| c.user);
+
+        if flat_button(ui, cell(400.0, 58.0), "Save", false, true) {
+            match self.current.clone() {
+                // Your own preset: save straight over it.
+                Some(current) if current.user => self.save_as(&current.name),
+                // A factory preset or nothing loaded: ask for a name.
+                other => {
+                    let name = other.map(|c| c.name).filter(|n| n != "Init").unwrap_or_default();
+                    self.dialog = Dialog::SaveAs { name, focus: true };
+                }
+            }
+        }
+        if flat_button(ui, cell(464.0, 74.0), "Save as", false, true) {
+            let name = self.current.as_ref().map(|c| c.name.clone()).filter(|n| n != "Init").unwrap_or_default();
+            self.dialog = Dialog::SaveAs { name, focus: true };
+        }
+        if flat_button(ui, cell(544.0, 64.0), "Delete", false, on_user_preset) {
+            self.dialog = Dialog::ConfirmDelete;
+        }
+
+        painter.text(pos2(836.0, top + 14.0), Align2::RIGHT_CENTER, "TEMPO", bold(11.0), MUTED);
+        ui.put(
+            cell(844.0, 80.0),
+            egui::DragValue::new(&mut self.tempo).range(40.0..=240.0).speed(0.5).fixed_decimals(0).suffix(" bpm"),
+        );
+    }
+
+    fn chord_panel(&self, ui: &mut egui::Ui, rect: Rect, display: &Display) {
+        let painter = ui.painter().clone();
+        panel(&painter, rect, Some("NOW PLAYING"));
+        let centre_x = rect.center().x;
+
+        if let Some((root, mask)) = display.chord {
+            // Shrink long chord names to fit.
+            let name = chord_name(root, mask);
+            let mut size = 58.0;
+            while size > 24.0
+                && painter.layout_no_wrap(name.clone(), bold(size), TEXT).size().x > rect.width() - 28.0
+            {
+                size -= 2.0;
+            }
+            painter.text(pos2(centre_x, rect.top() + 93.0), Align2::CENTER_CENTER, name, bold(size), TEXT);
+
+            let notes: Vec<String> =
+                (0..128).filter(|note| display.sounding & (1u128 << note) != 0).map(note_name).collect();
+            painter.text(
+                pos2(centre_x, rect.top() + 170.0),
+                Align2::CENTER_CENTER,
+                notes.join("  "),
+                regular(15.0),
+                GOLD,
+            );
+        } else {
+            painter.text(pos2(centre_x, rect.top() + 93.0), Align2::CENTER_CENTER, "Play a key", bold(22.0), MUTED);
+            let hint = if self.params.keyswitches {
+                "One key plays a whole chord.\nHold the coloured keys to change it."
+            } else {
+                "One key plays a whole chord.\nPick the chord type on the pads."
+            };
+            painter.text(pos2(centre_x, rect.top() + 160.0), Align2::CENTER_CENTER, hint, regular(13.0), MUTED);
+            painter.text(
+                pos2(centre_x, rect.bottom() - 20.0),
+                Align2::CENTER_CENTER,
+                format!("Computer keys: A to L play, 1 to 8 hold pads, Z / X octave ({:+})", self.octave),
+                regular(11.0),
+                darker(MUTED, 0.2),
+            );
+        }
+    }
+
+    fn pad_panel(&mut self, ui: &mut egui::Ui, rect: Rect, display: &Display) {
+        panel(ui.painter(), rect, Some("CHORD"));
+
+        let grid = Rect::from_min_max(rect.min + vec2(14.0, 38.0), rect.max - vec2(14.0, 14.0));
+        let gap = 10.0;
+        let size = vec2((grid.width() - 3.0 * gap) / 4.0, (grid.height() - gap) / 2.0);
+
+        for index in 0..8 {
+            let (column, row) = ((index % 4) as f32, (index / 4) as f32);
+            let pad_rect =
+                Rect::from_min_size(grid.min + vec2(column * (size.x + gap), row * (size.y + gap)), size);
+            let held = display.held_pads & (1 << index) != 0;
+            let accent = if index < 4 { CORAL } else { TEAL };
+
+            let lit = if index < 4 {
+                self.params.quality == PAD_QUALITIES[index]
+            } else {
+                *self.extension_mut(index)
+            };
+            let hint = self.params.keyswitches.then_some(PAD_KEY_HINTS[index]);
+
+            if pad(ui, pad_rect, PAD_LABELS[index], hint, lit, held, accent) {
+                if index < 4 {
+                    // Clicking the lit chord type again returns to Auto.
+                    self.params.quality = if lit { Quality::Auto } else { PAD_QUALITIES[index] };
+                } else {
+                    *self.extension_mut(index) = !lit;
+                }
+            }
+        }
+    }
+
+    fn extension_mut(&mut self, pad_index: usize) -> &mut bool {
+        match pad_index {
+            4 => &mut self.params.ext_6,
+            5 => &mut self.params.ext_min7,
+            6 => &mut self.params.ext_maj7,
+            _ => &mut self.params.ext_9,
+        }
+    }
+
+    fn play_panel(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let painter = ui.painter().clone();
+        panel(&painter, rect, Some("PLAY"));
+
+        let inner = Rect::from_min_max(rect.min + vec2(14.0, 38.0), rect.max - vec2(14.0, 14.0));
+        let third = (inner.width() - 12.0) / 3.0;
+        let in_thirds = |i: usize, y: f32, height: f32| {
+            Rect::from_min_size(pos2(inner.left() + i as f32 * (third + 6.0), y), vec2(third, height))
+        };
+
+        for (i, mode) in PlayMode::ALL.into_iter().enumerate() {
+            if flat_button(ui, in_thirds(i, inner.top(), 30.0), mode.label(), self.params.mode == mode, true) {
+                self.params.mode = mode;
+            }
+        }
+
+        let y = inner.top() + 40.0;
+        match self.params.mode {
+            PlayMode::Chord => {
+                painter.text(pos2(inner.left() + 4.0, y + 14.0), Align2::LEFT_CENTER, "Notes sound together", regular(12.0), MUTED);
+            }
+            PlayMode::Strum => {
+                painter.text(pos2(inner.left() + 4.0, y + 14.0), Align2::LEFT_CENTER, "Strum time", regular(12.0), MUTED);
+                let slider_rect = Rect::from_min_max(pos2(inner.left() + 76.0, y), pos2(inner.right(), y + 28.0));
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(slider_rect), |ui| {
+                    ui.spacing_mut().slider_width = slider_rect.width() - 64.0;
+                    ui.add(egui::Slider::new(&mut self.params.strum_ms, 5.0..=150.0).fixed_decimals(0).suffix(" ms"));
+                });
+            }
+            PlayMode::Arp => {
+                let patterns: Vec<(ArpPattern, &str)> = ArpPattern::ALL.iter().map(|&p| (p, p.label())).collect();
+                combo(ui, in_thirds(0, y, 28.0), "arp-pattern", &mut self.params.arp_pattern, &patterns);
+                let rates: Vec<(ArpRate, &str)> = ArpRate::ALL.iter().map(|&r| (r, r.label())).collect();
+                combo(ui, in_thirds(1, y, 28.0), "arp-rate", &mut self.params.arp_rate, &rates);
+                combo(ui, in_thirds(2, y, 28.0), "arp-oct", &mut self.params.arp_octaves, &[(1, "1 oct"), (2, "2 oct"), (3, "3 oct")]);
+            }
+        }
+
+        let y = y + 40.0;
+        painter.text(pos2(inner.left() + 4.0, y + 8.0), Align2::LEFT_CENTER, "VOICING", bold(11.0), MUTED);
+        let half = (inner.width() - 6.0) / 2.0;
+        let modes: Vec<(VoicingMode, &str)> = VoicingMode::ALL.iter().map(|&m| (m, m.label())).collect();
+        combo(ui, Rect::from_min_size(pos2(inner.left(), y + 16.0), vec2(half, 28.0)), "voicing-mode", &mut self.params.voicing_mode, &modes);
+        let spreads: Vec<(Spread, &str)> = Spread::ALL.iter().map(|&s| (s, s.label())).collect();
+        combo(ui, Rect::from_min_size(pos2(inner.left() + half + 6.0, y + 16.0), vec2(half, 28.0)), "spread", &mut self.params.spread, &spreads);
+
+        let y = y + 56.0;
+        ui.put(Rect::from_min_size(pos2(inner.left(), y), vec2(half, 24.0)), egui::Checkbox::new(&mut self.params.bass, "Bass note"));
+        ui.put(
+            Rect::from_min_size(pos2(inner.left() + half + 6.0, y), vec2(half, 24.0)),
+            egui::Checkbox::new(&mut self.params.keyswitches, "Keyswitches"),
+        );
+    }
+
+    fn knob_panel(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        panel(ui.painter(), rect, None);
+
+        let percent = |v: f32| format!("{:.0} %", v * 100.0);
+        let trim = |v: f32| format!("{:+.0}", v * 100.0);
+        let decibels = |v: f32| format!("{v:.1} dB");
+        let defaults = Params::default();
+        let p = &mut self.params;
+
+        type Format = dyn Fn(f32) -> String;
+        let knobs: [(&str, &mut f32, std::ops::RangeInclusive<f32>, f32, bool, &Format); 8] = [
+            ("Voicing", &mut p.voicing, 0.0..=1.0, defaults.voicing, false, &percent),
+            ("Tone", &mut p.tone, -1.0..=1.0, defaults.tone, true, &trim),
+            ("Attack", &mut p.attack, -1.0..=1.0, defaults.attack, true, &trim),
+            ("Release", &mut p.release, -1.0..=1.0, defaults.release, true, &trim),
+            ("Chorus", &mut p.chorus, 0.0..=1.0, defaults.chorus, false, &percent),
+            ("Delay", &mut p.delay, 0.0..=1.0, defaults.delay, false, &percent),
+            ("Reverb", &mut p.reverb, 0.0..=1.0, defaults.reverb, false, &percent),
+            ("Volume", &mut p.volume_db, -36.0..=6.0, defaults.volume_db, false, &decibels),
+        ];
+
+        let row = rect.shrink2(vec2(10.0, 8.0));
+        let width = row.width() / knobs.len() as f32;
+
+        for (i, (label, value, range, default, bipolar, format)) in knobs.into_iter().enumerate() {
+            let cell = Rect::from_min_size(pos2(row.left() + i as f32 * width, row.top()), vec2(width, row.height()));
+            knob(ui, cell.shrink2(vec2(6.0, 0.0)), label, value, range, default, bipolar, format);
+        }
+    }
+
+    fn keyboard(&mut self, ui: &mut egui::Ui, rect: Rect, display: &Display) {
+        let painter = ui.painter().with_clip_rect(rect);
+        let white_count = (FIRST_KEY..=LAST_KEY).filter(|&n| !is_black_key(n)).count() as f32;
+        let white_width = rect.width() / white_count;
+        let black_size = vec2(white_width * 0.62, rect.height() * 0.62);
+
+        // Where each key sits.
+        let mut keys: Vec<(u8, Rect)> = Vec::with_capacity((LAST_KEY - FIRST_KEY + 1) as usize);
+        let mut white_index = 0.0;
+        for note in FIRST_KEY..=LAST_KEY {
+            if is_black_key(note) {
+                let centre = rect.left() + white_index * white_width;
+                keys.push((note, Rect::from_min_size(pos2(centre - black_size.x / 2.0, rect.top()), black_size)));
+            } else {
+                let left = rect.left() + white_index * white_width;
+                keys.push((note, Rect::from_min_size(pos2(left, rect.top()), vec2(white_width, rect.height()))));
+                white_index += 1.0;
+            }
+        }
+
+        // Mouse: press and drag across keys. Lower on the key is louder.
+        let response = ui.interact(rect, ui.id().with("keyboard"), Sense::click_and_drag());
+        let pointer = response.interact_pointer_pos().filter(|_| response.is_pointer_button_down_on());
+        let under_pointer = pointer.and_then(|pos| {
+            keys.iter()
+                .filter(|(note, key_rect)| is_black_key(*note) && key_rect.contains(pos))
+                .chain(keys.iter().filter(|(note, key_rect)| !is_black_key(*note) && key_rect.contains(pos)))
+                .map(|(note, key_rect)| (*note, ((pos.y - key_rect.top()) / key_rect.height()).clamp(0.0, 1.0)))
+                .next()
+        });
+
+        if under_pointer.map(|(note, _)| note) != self.mouse_note {
+            if let Some(note) = self.mouse_note.take() {
+                self.send(Msg::Key(KeyEvent::Up { note }));
+            }
+            if let Some((note, height)) = under_pointer {
+                self.mouse_note = Some(note);
+                self.send(Msg::Key(KeyEvent::Down { note, velocity: (50.0 + 77.0 * height) as u8 }));
+            }
+        }
+
+        let keyswitches = self.params.keyswitches;
+        let sounding = |note: u8| display.sounding & (1u128 << note) != 0;
+        let key_held = |note: u8| display.held_keys & (1u128 << note) != 0;
+
+        for &(note, key_rect) in keys.iter().filter(|(note, _)| !is_black_key(*note)) {
+            let switch = if keyswitches { keyswitch_index(note) } else { None };
+            let fill = match switch {
+                Some(index) => {
+                    let accent = if index < 4 { CORAL } else { TEAL };
+                    if display.held_pads & (1 << index) != 0 {
+                        accent
+                    } else {
+                        mix(accent, TEXT, 0.6)
+                    }
+                }
+                None if sounding(note) => GOLD,
+                None if key_held(note) => darker(TEXT, 0.25),
+                None => TEXT,
+            };
+
+            let shape = Rect::from_min_max(key_rect.min - vec2(0.0, 4.0), key_rect.max - vec2(1.0, 0.0));
+            painter.rect_filled(shape, Rounding::same(3.0), fill);
+
+            let label_pos = pos2(key_rect.center().x - 0.5, key_rect.bottom() - 9.0);
+            if let Some(index) = switch {
+                painter.text(label_pos, Align2::CENTER_CENTER, PAD_LABELS[index], bold(10.5), BACKGROUND);
+            } else if note % 12 == 0 {
+                painter.text(label_pos, Align2::CENTER_CENTER, note_name(note as i32), regular(10.0), mix(TEXT, BACKGROUND, 0.45));
+            }
+        }
+
+        for &(note, key_rect) in keys.iter().filter(|(note, _)| is_black_key(*note)) {
+            let unused = keyswitches && (KEYSWITCH_LOW..=KEYSWITCH_HIGH).contains(&note);
+            let fill = if unused {
+                Color32::from_rgb(0x4a, 0x4e, 0x5a)
+            } else if sounding(note) {
+                darker(GOLD, 0.25)
+            } else if key_held(note) {
+                MUTED
+            } else {
+                BACKGROUND
+            };
+            let shape = Rect::from_min_max(key_rect.min - vec2(0.0, 4.0), key_rect.max);
+            painter.rect_filled(shape, Rounding::same(2.5), fill);
+        }
+    }
+
+    fn footer(&mut self, ui: &mut egui::Ui) {
+        let painter = ui.painter().clone();
+        let y = 610.0;
+
+        let audio = match &self.audio {
+            Ok(output) => format!("Audio: {} at {} kHz", output.device_name, output.sample_rate as f32 / 1000.0),
+            Err(error) => format!("No sound: {error}"),
+        };
+        let midi = match (self.midi.names.len(), &self.midi.error) {
+            (0, Some(error)) => error.clone(),
+            (0, None) => "MIDI: no inputs found".into(),
+            (count, _) if count > 3 => format!("MIDI: {count} inputs ({}, ...)", self.midi.names[..2].join(", ")),
+            (_, _) => format!("MIDI: {}", self.midi.names.join(", ")),
+        };
+
+        // A recent message (a save, an error) takes the place of the device line for a few seconds.
+        let recent = self.status.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(6)).map(|(text, _)| text.clone());
+        let (text, colour) = match recent {
+            Some(text) => (text, TEXT),
+            None => (format!("{audio}   ·   {midi}"), if self.audio.is_ok() { MUTED } else { CORAL }),
+        };
+
+        let galley = painter.layout_no_wrap(text, regular(11.0), colour);
+        let clip = Rect::from_min_max(pos2(16.0, y - 10.0), pos2(820.0, y + 10.0));
+        painter.with_clip_rect(clip).galley(pos2(20.0, y - galley.size().y / 2.0), galley, colour);
+
+        if flat_button(ui, Rect::from_min_size(pos2(832.0, y - 10.0), vec2(92.0, 20.0)), "Rescan MIDI", false, true) {
+            self.midi = MidiInputs::default();
+            self.midi = midi::connect_all(&self.messages);
+            let count = self.midi.names.len();
+            self.say(format!("Found {count} MIDI input{}", if count == 1 { "" } else { "s" }));
+        }
+    }
+
+    fn dialogs(&mut self, ctx: &egui::Context) {
+        let mut close = false;
+        let mut save_name: Option<String> = None;
+        let mut delete = false;
+
+        match &mut self.dialog {
+            Dialog::None => {}
+            Dialog::SaveAs { name, focus } => {
+                let replaces = self.user.iter().any(|p| p.name.eq_ignore_ascii_case(name.trim()));
+                dialog_window(ctx, "Save preset", |ui| {
+                    ui.label("Name");
+                    let edit = ui.add(egui::TextEdit::singleline(name).desired_width(280.0));
+                    if std::mem::take(focus) {
+                        edit.request_focus();
+                    }
+                    let entered = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+
+                    ui.add_space(2.0);
+                    let note = if replaces { "Replaces your preset of the same name." } else { "Saved in Documents / Posy / Presets." };
+                    ui.label(egui::RichText::new(note).size(11.0).color(MUTED));
+                    ui.add_space(8.0);
+
+                    ui.horizontal(|ui| {
+                        let can_save = !name.trim().is_empty();
+                        if ui.add_enabled(can_save, egui::Button::new("Save")).clicked() || (entered && can_save) {
+                            save_name = Some(name.clone());
+                        }
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            }
+            Dialog::ConfirmDelete => {
+                let name = self.current.as_ref().map(|c| c.name.clone()).unwrap_or_default();
+                dialog_window(ctx, "Delete preset", |ui| {
+                    ui.label(format!("Delete \"{name}\"? This removes its file."));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Delete").clicked() {
+                            delete = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            }
+        }
+
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            close = true;
+        }
+        if let Some(name) = save_name {
+            self.save_as(&name);
+            close = true;
+        }
+        if delete {
+            self.delete_current();
+            close = true;
+        }
+        if close {
+            self.dialog = Dialog::None;
+        }
+    }
+
+    // ------------------------------------------------------------- screenshot
+
+    /// For `--screenshot`: plays a chord, saves a picture of the window, and quits.
+    fn run_screenshot(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.screenshot.clone() else { return };
+        ctx.request_repaint();
+
+        if self.frame == 3 {
+            for index in [1, 5, 7] {
+                self.send(Msg::Key(KeyEvent::Pad { index, down: true }));
+            }
+            self.send(Msg::Key(KeyEvent::Down { note: 69, velocity: 90 }));
+            if self.screenshot_dialog {
+                self.params.reverb = 0.6;
+                self.dialog = Dialog::SaveAs { name: "My Felt Keys".into(), focus: true };
+            }
+        }
+        if self.frame == 30 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
+        }
+
+        let image = ctx.input(|i| {
+            i.events.iter().find_map(|event| match event {
+                egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                _ => None,
+            })
+        });
+
+        if let Some(image) = image {
+            let [width, height] = image.size;
+            let saved = image::RgbaImage::from_raw(width as u32, height as u32, image.as_raw().to_vec())
+                .ok_or_else(|| "bad image size".to_string())
+                .and_then(|rgba| rgba.save(&path).map_err(|e| e.to_string()));
+            if let Err(error) = &saved {
+                eprintln!("Could not save the screenshot: {error}");
+            }
+            self.send(Msg::Key(KeyEvent::AllOff));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            if saved.is_err() {
+                std::process::exit(1);
+            }
+        } else if self.frame > 1200 {
+            eprintln!("No screenshot arrived");
+            std::process::exit(1);
+        }
+    }
+}
+
+impl eframe::App for PosyApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.frame += 1;
+        self.handle_computer_keys(ctx);
+
+        let display = match self.display.lock() {
+            Ok(guard) => *guard,
+            Err(poisoned) => *poisoned.into_inner(),
+        };
+
+        egui::CentralPanel::default().frame(egui::Frame::none().fill(BACKGROUND)).show(ctx, |ui| {
+            self.header(ui);
+            self.preset_bar(ui);
+
+            let top = 100.0;
+            let chord_rect = Rect::from_min_size(pos2(16.0, top), vec2(270.0, 236.0));
+            let pad_rect = Rect::from_min_size(pos2(298.0, top), vec2(352.0, 236.0));
+            let play_rect = Rect::from_min_size(pos2(662.0, top), vec2(262.0, 236.0));
+            self.chord_panel(ui, chord_rect, &display);
+            self.pad_panel(ui, pad_rect, &display);
+            self.play_panel(ui, play_rect);
+
+            self.knob_panel(ui, Rect::from_min_size(pos2(16.0, 348.0), vec2(908.0, 118.0)));
+            self.keyboard(ui, Rect::from_min_size(pos2(16.0, 478.0), vec2(908.0, 118.0)), &display);
+            self.footer(ui);
+        });
+
+        self.dialogs(ctx);
+
+        if self.sent_params != Some(self.params) {
+            self.params = self.params.sanitised();
+            self.send(Msg::Params(self.params));
+            self.sent_params = Some(self.params);
+        }
+        if self.sent_tempo != self.tempo {
+            self.send(Msg::Tempo(self.tempo));
+            self.sent_tempo = self.tempo;
+        }
+
+        self.run_screenshot(ctx);
+
+        // The chord readout and keyboard follow the audio thread, so keep drawing.
+        ctx.request_repaint_after(Duration::from_millis(33));
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.screenshot.is_some() {
+            return;
+        }
+        let session = Session {
+            params: self.params,
+            preset: self.current.as_ref().map(|c| c.name.clone()),
+            preset_is_user: self.current.as_ref().is_some_and(|c| c.user),
+            tempo: self.tempo,
+        };
+        if let Err(error) = presets::save_session(&session) {
+            eprintln!("Could not save the session: {error}");
+        }
+    }
+}
+
+// -------------------------------------------------------------------- helpers
+
+fn semitone_for_key(key: Key) -> Option<i32> {
+    Some(match key {
+        Key::A => 0,
+        Key::W => 1,
+        Key::S => 2,
+        Key::E => 3,
+        Key::D => 4,
+        Key::F => 5,
+        Key::T => 6,
+        Key::G => 7,
+        Key::Y => 8,
+        Key::H => 9,
+        Key::U => 10,
+        Key::J => 11,
+        Key::K => 12,
+        Key::O => 13,
+        Key::L => 14,
+        Key::P => 15,
+        _ => return None,
+    })
+}
+
+fn pad_for_key(key: Key) -> Option<usize> {
+    Some(match key {
+        Key::Num1 => 0,
+        Key::Num2 => 1,
+        Key::Num3 => 2,
+        Key::Num4 => 3,
+        Key::Num5 => 4,
+        Key::Num6 => 5,
+        Key::Num7 => 6,
+        Key::Num8 => 7,
+        _ => return None,
+    })
+}
+
+fn set_up_style(ctx: &egui::Context) {
+    // Segoe UI where it exists (Windows); egui's own font everywhere else.
+    let mut fonts = egui::FontDefinitions::default();
+    let mut bold_family = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+
+    if let Ok(bytes) = std::fs::read("C:/Windows/Fonts/segoeui.ttf") {
+        fonts.font_data.insert("segoe".into(), egui::FontData::from_owned(bytes));
+        if let Some(family) = fonts.families.get_mut(&FontFamily::Proportional) {
+            family.insert(0, "segoe".into());
+        }
+        bold_family.insert(0, "segoe".into());
+    }
+    if let Ok(bytes) = std::fs::read("C:/Windows/Fonts/segoeuib.ttf") {
+        fonts.font_data.insert("segoe-bold".into(), egui::FontData::from_owned(bytes));
+        bold_family.insert(0, "segoe-bold".into());
+    }
+    fonts.families.insert(FontFamily::Name("bold".into()), bold_family);
+    ctx.set_fonts(fonts);
+
+    let mut style = (*ctx.style()).clone();
+    style.visuals = egui::Visuals::dark();
+    let visuals = &mut style.visuals;
+    visuals.panel_fill = BACKGROUND;
+    visuals.window_fill = PANEL;
+    visuals.window_stroke = stroke(1.0, EDGE);
+    visuals.window_rounding = Rounding::same(12.0);
+    visuals.menu_rounding = Rounding::same(8.0);
+    visuals.extreme_bg_color = BACKGROUND;
+    visuals.selection.bg_fill = CORAL;
+    visuals.selection.stroke = stroke(1.0, BACKGROUND);
+    visuals.slider_trailing_fill = true;
+
+    let rounding = Rounding::same(5.0);
+    for (widget, fill) in [
+        (&mut visuals.widgets.noninteractive, PANEL),
+        (&mut visuals.widgets.inactive, PAD),
+        (&mut visuals.widgets.hovered, brighter(PAD, 0.1)),
+        (&mut visuals.widgets.active, brighter(PAD, 0.16)),
+        (&mut visuals.widgets.open, brighter(PAD, 0.06)),
+    ] {
+        widget.bg_fill = fill;
+        widget.weak_bg_fill = fill;
+        widget.bg_stroke = stroke(1.0, EDGE);
+        widget.fg_stroke = stroke(1.5, TEXT);
+        widget.rounding = rounding;
+        widget.expansion = 0.0;
+    }
+    // Unchecked boxes and closed lists get a visible outline.
+    visuals.widgets.inactive.bg_stroke = stroke(1.0, brighter(EDGE, 0.12));
+
+    style.spacing.interact_size = vec2(40.0, 28.0);
+    style.spacing.button_padding = vec2(10.0, 5.0);
+    style.spacing.item_spacing = vec2(8.0, 6.0);
+    style.spacing.window_margin = egui::Margin::same(16.0);
+
+    use egui::TextStyle;
+    style.text_styles = [
+        (TextStyle::Small, regular(11.0)),
+        (TextStyle::Body, regular(13.0)),
+        (TextStyle::Button, regular(13.0)),
+        (TextStyle::Heading, bold(16.0)),
+        (TextStyle::Monospace, FontId::new(12.0, FontFamily::Monospace)),
+    ]
+    .into();
+
+    ctx.set_style(style);
+}
+
+fn panel(painter: &egui::Painter, rect: Rect, title: Option<&str>) {
+    painter.rect_filled(rect, Rounding::same(12.0), PANEL);
+    painter.rect_stroke(rect.shrink(0.5), Rounding::same(12.0), stroke(1.0, EDGE));
+    if let Some(title) = title {
+        painter.text(rect.min + vec2(14.0, 18.0), Align2::LEFT_CENTER, title, bold(11.0), MUTED);
+    }
+}
+
+/// A small modal-style window in the middle of the screen.
+fn dialog_window(ctx: &egui::Context, title: &str, contents: impl FnOnce(&mut egui::Ui)) {
+    egui::Window::new(title)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, contents);
+}
+
+/// A drop-down list placed at an exact position.
+fn combo<T: Copy + PartialEq>(ui: &mut egui::Ui, rect: Rect, salt: &str, value: &mut T, options: &[(T, &str)]) {
+    let label = options.iter().find(|(option, _)| option == value).map_or("", |(_, label)| *label);
+    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect), |ui| {
+        egui::ComboBox::from_id_salt(salt).width(rect.width()).selected_text(label).show_ui(ui, |ui| {
+            for (option, label) in options {
+                ui.selectable_value(value, *option, *label);
+            }
+        });
+    });
+}
+
+/// A flat, rounded button; `selected` fills it with the accent colour.
+fn flat_button(ui: &mut egui::Ui, rect: Rect, label: &str, selected: bool, enabled: bool) -> bool {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let response = ui.interact(rect, ui.id().with(("button", label)), sense);
+
+    let mut fill = if selected { CORAL } else { PAD };
+    if enabled && response.is_pointer_button_down_on() {
+        fill = darker(fill, 0.12);
+    } else if enabled && response.hovered() {
+        fill = brighter(fill, 0.1);
+    }
+
+    let text = if !enabled {
+        darker(MUTED, 0.35)
+    } else if selected {
+        BACKGROUND
+    } else {
+        TEXT
+    };
+    let font = if selected || rect.height() >= 30.0 { bold(13.0) } else { regular(if rect.height() < 24.0 { 11.0 } else { 13.0 }) };
+
+    ui.painter().rect_filled(rect, Rounding::same(7.0), fill);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, font, text);
+    enabled && response.clicked()
+}
+
+/// One of the eight chord pads. Returns true when clicked.
+fn pad(ui: &mut egui::Ui, rect: Rect, label: &str, hint: Option<&str>, lit: bool, held: bool, accent: Color32) -> bool {
+    let response = ui.interact(rect, ui.id().with(("pad", label)), Sense::click());
+    let area = rect.shrink(1.5);
+
+    let mut fill = if lit {
+        accent
+    } else if held {
+        mix(PAD, accent, 0.4)
+    } else {
+        PAD
+    };
+    if response.is_pointer_button_down_on() {
+        fill = darker(fill, 0.12);
+    } else if response.hovered() && !lit {
+        fill = brighter(fill, 0.1);
+    }
+
+    let painter = ui.painter();
+    painter.rect_filled(area, Rounding::same(10.0), fill);
+    painter.rect_stroke(area, Rounding::same(10.0), stroke(1.5, if lit || held { accent } else { EDGE }));
+
+    let mut label_centre = rect.center();
+    if let Some(hint) = hint {
+        let colour = if lit { mix(BACKGROUND, accent, 0.3) } else { MUTED };
+        painter.text(pos2(rect.center().x, rect.bottom() - 16.0), Align2::CENTER_CENTER, hint, regular(11.0), colour);
+        label_centre.y -= 6.0;
+    }
+    painter.text(label_centre, Align2::CENTER_CENTER, label, bold(24.0), if lit { BACKGROUND } else { TEXT });
+
+    response.clicked()
+}
+
+/// Point on a circle; the angle runs clockwise from twelve o'clock.
+fn on_circle(centre: Pos2, radius: f32, angle: f32) -> Pos2 {
+    centre + radius * vec2(angle.sin(), -angle.cos())
+}
+
+fn arc(centre: Pos2, radius: f32, from: f32, to: f32) -> Vec<Pos2> {
+    let steps = (((to - from).abs() * radius / 3.0).ceil() as usize).max(2);
+    (0..=steps).map(|i| on_circle(centre, radius, from + (to - from) * i as f32 / steps as f32)).collect()
+}
+
+/// Rotary control with a caption underneath; drag up or right to raise, double-click to reset.
+#[allow(clippy::too_many_arguments)]
+fn knob(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    label: &str,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    default: f32,
+    bipolar: bool,
+    format: &dyn Fn(f32) -> String,
+) {
+    let (low, high) = (*range.start(), *range.end());
+    let dial = Rect::from_min_max(rect.min, rect.max - vec2(0.0, 18.0));
+    let response = ui.interact(dial, ui.id().with(("knob", label)), Sense::click_and_drag());
+
+    if response.double_clicked() {
+        *value = default;
+    } else if response.dragged() {
+        let delta = response.drag_delta();
+        let fine = if ui.input(|i| i.modifiers.shift) { 0.25 } else { 1.0 };
+        *value = (*value + (delta.x - delta.y) * (high - low) / 200.0 * fine).clamp(low, high);
+    }
+
+    let active = response.hovered() || response.dragged();
+    let painter = ui.painter();
+    let centre = dial.center();
+    let radius = dial.width().min(dial.height()) / 2.0 - 4.0;
+    let (start, end) = (1.2 * std::f32::consts::PI, 2.8 * std::f32::consts::PI);
+    let position = (*value - low) / (high - low);
+    let angle = start + position * (end - start);
+    let arc_radius = radius - 2.0;
+
+    painter.add(Shape::line(arc(centre, arc_radius, start, end), stroke(4.0, EDGE)));
+
+    // Controls that trim around a centre value fill from the middle rather than the start.
+    let from = if bipolar { (start + end) / 2.0 } else { start };
+    if (angle - from).abs() > 0.01 {
+        painter.add(Shape::line(arc(centre, arc_radius, from.min(angle), from.max(angle)), stroke(4.0, TEAL)));
+        // Round the ends of the value arc.
+        painter.circle_filled(on_circle(centre, arc_radius, from.min(angle)), 2.0, TEAL);
+        painter.circle_filled(on_circle(centre, arc_radius, from.max(angle)), 2.0, TEAL);
+    }
+
+    let body = radius - 9.0;
+    painter.circle_filled(centre, body, if active { brighter(PAD, 0.12) } else { PAD });
+    painter.line_segment(
+        [on_circle(centre, body * 0.45, angle), on_circle(centre, body - 4.0, angle)],
+        stroke(3.0, TEXT),
+    );
+
+    // The caption turns into the value while the knob is being used.
+    let caption_pos = pos2(rect.center().x, rect.bottom() - 9.0);
+    if active {
+        painter.text(caption_pos, Align2::CENTER_CENTER, format(*value), regular(12.0), TEXT);
+    } else {
+        painter.text(caption_pos, Align2::CENTER_CENTER, label, regular(12.0), MUTED);
+    }
+}

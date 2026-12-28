@@ -1,0 +1,15 @@
+# Build output
+build/
+posy-rs/target/
+
+# Built binaries (rebuild them, or attach them to a release instead)
+dist/*.exe
+dist/*.vst3/
+
+# Editors and OS
+.vs/
+.vscode/
+.idea/
+*.user
+Thumbs.db
+.DS_Store

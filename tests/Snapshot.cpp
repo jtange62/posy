@@ -1,0 +1,212 @@
+// Renders the editor to PNG files without opening a window, to check the layout.
+// Usage: PosySnapshot <output folder>
+
+#include "../Source/PluginEditor.h"
+#include "../Source/PluginProcessor.h"
+
+namespace
+{
+void setParam (PosyProcessor& processor, const char* id, float plainValue)
+{
+    auto* parameter = processor.apvts.getParameter (id);
+    parameter->setValueNotifyingHost (parameter->convertTo0to1 (plainValue));
+}
+
+void pump (int milliseconds)
+{
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (milliseconds);
+}
+
+int failures = 0;
+
+void check (bool condition, const juce::String& what)
+{
+    if (! condition)
+    {
+        ++failures;
+        std::cout << "  FAIL: " << what << std::endl;
+    }
+}
+
+juce::Button& button (juce::Component& editor, const char* id)
+{
+    return *dynamic_cast<juce::Button*> (editor.findChildWithID (id));
+}
+
+juce::AlertWindow* openDialog()
+{
+    return dynamic_cast<juce::AlertWindow*> (juce::ModalComponentManager::getInstance()->getModalComponent (0));
+}
+
+bool save (juce::Component& editor, const juce::File& file)
+{
+    const auto image = editor.createComponentSnapshot (editor.getLocalBounds(), true, 2.0f);
+    file.deleteFile();
+    juce::FileOutputStream stream (file);
+    return stream.openedOk() && juce::PNGImageFormat().writeImageToStream (image, stream);
+}
+}
+
+int main (int argc, char* argv[])
+{
+    juce::ScopedJuceInitialiser_GUI juceInitialiser;
+    const juce::File folder (argc > 1 ? juce::String (argv[1]) : juce::File::getCurrentWorkingDirectory().getFullPathName());
+
+    PosyProcessor processor;
+    processor.setPlayConfigDetails (0, 2, 48000.0, 512);
+    processor.prepareToPlay (48000.0, 512);
+
+    std::unique_ptr<juce::AudioProcessorEditor> editor (processor.createEditor());
+    juce::AudioBuffer<float> buffer (2, 512);
+    bool ok = true;
+
+    // 1. Idle.
+    pump (150);
+    ok = save (*editor, folder.getChildFile ("posy-idle.png")) && ok;
+
+    // 2. Holding a chord: Min + m7 + 9 keyswitches and an A.
+    juce::MidiBuffer midi;
+    for (int note : { 38, 45, 48, 69 })
+        midi.addEvent (juce::MidiMessage::noteOn (1, note, (juce::uint8) 100), 0);
+    processor.processBlock (buffer, midi);
+    pump (150);
+    ok = save (*editor, folder.getChildFile ("posy-chord.png")) && ok;
+
+    // 3. Arp mode with key lock and pads latched.
+    setParam (processor, ids::mode, 2.0f);
+    setParam (processor, ids::keyLock, 1.0f);
+    setParam (processor, ids::quality, 3.0f);
+    setParam (processor, ids::extMaj7, 1.0f);
+    setParam (processor, ids::tone, 0.6f);
+    setParam (processor, ids::attack, -0.5f);
+    setParam (processor, ids::keyswitches, 0.0f);
+    midi.clear();
+    processor.processBlock (buffer, midi);
+    pump (150);
+    ok = save (*editor, folder.getChildFile ("posy-arp.png")) && ok;
+
+    // 4. Strum mode.
+    setParam (processor, ids::mode, 1.0f);
+    midi.clear();
+    processor.processBlock (buffer, midi);
+    pump (150);
+    ok = save (*editor, folder.getChildFile ("posy-strum.png")) && ok;
+
+    // 5. Presets, using a scratch folder in place of Documents / Posy / Presets.
+    auto* posyEditor = dynamic_cast<PosyEditor*> (editor.get());
+    auto& presetList = *dynamic_cast<juce::ComboBox*> (editor->findChildWithID ("presetList"));
+    const auto scratch = folder.getChildFile ("preset-test");
+    scratch.deleteRecursively();
+    posyEditor->setPresetFolder (scratch);
+    const auto& factory = posy::factoryPresets();
+
+    check (presetList.getText() == "Init *", "Changed settings show a star after the preset name, got: " + presetList.getText());
+    check (! button (*editor, "presetDelete").isEnabled(), "Delete is off for a built-in preset");
+
+    // Every built-in preset loads and is recognised as unchanged.
+    for (const auto& preset : factory)
+    {
+        processor.applyPreset (preset, false);
+        pump (40);
+        check (processor.matches (preset.values) && presetList.getText() == preset.name, "Loads cleanly: " + preset.name);
+    }
+
+    // Next and previous step through the list and wrap round.
+    processor.applyPreset (factory.front(), false);
+    button (*editor, "presetNext").onClick();
+    check (processor.loadedPresetName() == factory[1].name, "Next goes to the second preset");
+    button (*editor, "presetPrevious").onClick();
+    button (*editor, "presetPrevious").onClick();
+    check (processor.loadedPresetName() == factory.back().name, "Previous wraps to the last preset");
+
+    // Picking from the list loads the preset.
+    presetList.setSelectedId (5, juce::sendNotificationSync);
+    check (processor.loadedPresetName() == factory[4].name && processor.matches (factory[4].values), "Picking from the list loads it");
+    pump (60);
+    ok = save (*editor, folder.getChildFile ("posy-preset.png")) && ok;
+
+    // Save on a built-in preset asks for a name; saving writes a file and selects the new preset.
+    setParam (processor, ids::reverb, 0.9f);
+    button (*editor, "presetSave").onClick();
+    pump (150);
+    check (openDialog() != nullptr, "Save on a built-in preset asks for a name");
+
+    if (auto* window = openDialog())
+    {
+        check (window->getTextEditorContents ("name") == factory[4].name, "The name starts as the loaded preset");
+        ok = save (*window, folder.getChildFile ("posy-save-dialog.png")) && ok;
+        window->getTextEditor ("name")->setText ("My: Test/Preset");
+        window->exitModalState (1);
+    }
+
+    pump (150);
+    const auto file = scratch.getChildFile ("My_ Test_Preset.json");
+    check (file.existsAsFile(), "Saving writes a file with a safe name");
+    check (processor.loadedPresetName() == "My: Test/Preset" && processor.loadedPresetIsUser(), "The saved preset becomes the loaded one");
+    check (presetList.getText() == "My: Test/Preset", "The list shows the saved preset, got: " + presetList.getText());
+    check (button (*editor, "presetDelete").isEnabled(), "Delete is on for your own preset");
+    ok = save (*editor, folder.getChildFile ("posy-preset-saved.png")) && ok;
+
+    // The preset list as it looks when open.
+    presetList.showPopup();
+    pump (250);
+    for (int i = 0; i < juce::Desktop::getInstance().getNumComponents(); ++i)
+        if (auto* popup = juce::Desktop::getInstance().getComponent (i); popup != nullptr && popup != openDialog())
+            ok = save (*popup, folder.getChildFile ("posy-preset-list-" + juce::String (i) + ".png")) && ok;
+    juce::PopupMenu::dismissAllActiveMenus();
+    pump (100);
+
+    // Save on your own preset writes straight over it.
+    setParam (processor, ids::delay, 0.5f);
+    pump (60);
+    check (presetList.getText() == "My: Test/Preset *", "A changed preset of yours shows the star");
+    button (*editor, "presetSave").onClick();
+    pump (60);
+    check (openDialog() == nullptr && presetList.getText() == "My: Test/Preset", "Save on your own preset saves straight over it");
+    const auto reread = posy::loadPresetFolder (scratch);
+    check (reread.size() == 1 && processor.matches (reread.front().values), "The file holds the current settings");
+
+    // The loaded preset is part of the saved state.
+    {
+        juce::MemoryBlock state;
+        processor.getStateInformation (state);
+        processor.applyPreset (factory.front(), false);
+        processor.setStateInformation (state.getData(), (int) state.getSize());
+        pump (60);
+        check (processor.loadedPresetName() == "My: Test/Preset" && processor.loadedPresetIsUser(), "The loaded preset survives a state save and reload");
+        check (presetList.getText() == "My: Test/Preset", "And is shown again after the reload");
+    }
+
+    // Delete asks first, then removes the file.
+    button (*editor, "presetDelete").onClick();
+    pump (150);
+    check (openDialog() != nullptr, "Delete asks first");
+    if (auto* window = openDialog())
+    {
+        ok = save (*window, folder.getChildFile ("posy-delete-dialog.png")) && ok;
+        window->exitModalState (0);
+    }
+    pump (100);
+    check (file.existsAsFile(), "Cancel keeps the preset");
+
+    button (*editor, "presetDelete").onClick();
+    pump (150);
+    if (auto* window = openDialog())
+        window->exitModalState (1);
+    pump (100);
+    check (! file.existsAsFile(), "Delete removes the file");
+    check (processor.loadedPresetName().isEmpty() && presetList.getText().isEmpty(), "Nothing is loaded after a delete");
+    check (! button (*editor, "presetDelete").isEnabled(), "Delete is off again");
+
+    // Closing the plugin window with a dialog open must not crash.
+    button (*editor, "presetSaveAs").onClick();
+    pump (100);
+    check (openDialog() != nullptr, "Save as opens the dialog");
+    editor.reset();
+    pump (100);
+    check (openDialog() == nullptr, "The dialog closes with the plugin window");
+
+    scratch.deleteRecursively();
+    std::cout << (failures == 0 ? "Preset checks passed" : "Preset checks FAILED") << std::endl;
+    return ok && failures == 0 ? 0 : 1;
+}
