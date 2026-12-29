@@ -66,6 +66,8 @@ public:
 
     void setSounding (uint64_t low, uint64_t high);
     void setKeyswitchesShown (bool shouldShow);
+    /** Marks the keys that belong to the key with a dot. */
+    void setScaleShown (bool shouldShow, int keyRoot, posy::Scale);
 
     void drawWhiteNote (int note, juce::Graphics&, juce::Rectangle<float> area, bool isDown, bool isOver,
                         juce::Colour lineColour, juce::Colour textColour) override;
@@ -74,9 +76,75 @@ public:
 
 private:
     bool isSounding (int note) const;
+    /** The colour of the dot on a key, if it belongs to the key being shown. */
+    std::optional<juce::Colour> scaleDot (int note) const;
 
     uint64_t soundingLow = 0, soundingHigh = 0;
-    bool keyswitchesShown = true;
+    bool keyswitchesShown = true, scaleShown = false;
+    int scaleRoot = 0;
+    std::array<int, 7> scaleSteps {};
+};
+
+/** The circle of fifths. It lights the chords that fit the key; click a major or
+    minor chord to make it the key. */
+class CircleOfFifths final : public juce::Component
+{
+public:
+    static constexpr int diameter = 232;
+
+    std::function<void (int keyRoot, bool minor)> onKeyChosen;
+
+    void setKey (int keyRoot, posy::Scale, int progression);
+    void setSounding (uint32_t chordBits);
+    /** The chord at a point, if there is one there. */
+    std::optional<posy::CirclePlace> placeAt (juce::Point<float>) const;
+
+    void paint (juce::Graphics&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+
+private:
+    void setHovered (std::optional<posy::CirclePlace>);
+
+    int keyRoot = 0, progression = -1;
+    posy::Scale scale = posy::Scale::Major;
+    std::optional<posy::CirclePlace> sounding, hovered;
+};
+
+/** The seven chords of the key as buttons: hold one to hear it. */
+class KeyChordStrip final : public juce::Component
+{
+public:
+    ~KeyChordStrip() override { release(); }
+
+    std::function<void (int note, bool down)> onKey;
+
+    void setKey (int keyRoot, posy::Scale, int progression);
+    void setSounding (uint32_t chordBits);
+
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+
+private:
+    juce::Rectangle<float> cell (int index) const;
+    int indexAt (juce::Point<float>) const;
+    void release();
+
+    std::array<posy::KeyChord, 7> chords = posy::chordsInKey (0, posy::Scale::Major);
+    int progression = -1, heldNote = -1, hovered = -1, soundingRoot = -1;
+    posy::Triad soundingTriad = posy::Triad::Major;
+};
+
+/** Starts and stops the progression: a triangle, or a square while playing. */
+class PlayButton final : public juce::Button
+{
+public:
+    PlayButton() : juce::Button ("Play") {}
+    void paintButton (juce::Graphics&, bool over, bool down) override;
 };
 
 /** The preset list. It can refresh itself just before it opens. */
@@ -106,6 +174,8 @@ public:
 
     /** Where your own presets are kept; Documents / Posy / Presets unless changed. */
     void setPresetFolder (const juce::File&);
+    /** Sets a parameter from its plain value, as one edit the host can undo. */
+    void setParameter (const char* paramId, float value);
     void openSaveDialog (const juce::String& suggestedName);
     void openDeleteDialog();
 
@@ -126,6 +196,7 @@ private:
     void deleteLoadedPreset();
     void showDialog (juce::AlertWindow*, std::function<void (juce::AlertWindow&)> onConfirm);
     void say (const juce::String& message);
+    void updateKeySection (uint32_t chordBits, bool chordChanged);
 
     PosyProcessor& processor;
     PosyLookAndFeel lookAndFeel;
@@ -144,6 +215,16 @@ private:
     juce::String shownPreset, statusText;
     juce::uint32 statusTime = 0;
     bool presetListStale = true;
+
+    CircleOfFifths circle;
+    KeyChordStrip keyChords;
+    juce::ComboBox progressionBox;
+    PlayButton playButton;
+    juce::StringArray stepNames;
+    juce::String keyText;
+    juce::Rectangle<int> keyPanel, progressionPanel, stepsArea;
+    int lastKeyRoot = -1, lastScale = -1, lastProgression = -2, lastStep = -2;
+    bool lastPlaying = false, lastKeyLock = false;
 
     juce::OwnedArray<PadButton> pads;
     juce::OwnedArray<juce::TextButton> modeButtons;

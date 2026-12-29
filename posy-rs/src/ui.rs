@@ -3,6 +3,7 @@
 use crate::audio::{self, AudioOutput};
 use crate::chord::{chord_name, note_name, pitch_class_name, Quality, Scale, Spread, VoicingMode};
 use crate::engine::{ArpRate, Msg, Params};
+use crate::key::{chords_in_key, circle_place, circle_root, is_minor, progression_index, triad_name, Ring, Steps, Triad, PROGRESSIONS};
 use crate::midi::{self, MidiInputs};
 use crate::performer::{keyswitch_index, ArpPattern, Display, KeyEvent, PlayMode, KEYSWITCH_HIGH, KEYSWITCH_LOW};
 use crate::presets::{self, Preset, Session};
@@ -11,12 +12,20 @@ use eframe::egui::{
     self, pos2, vec2, Align2, Color32, FontFamily, FontId, Key, Pos2, Rect, Rounding, Sense, Shape, Stroke, Vec2,
 };
 use std::collections::HashMap;
+use std::f32::consts::TAU;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-pub const WINDOW_SIZE: [f32; 2] = [940.0, 624.0];
+pub const WINDOW_SIZE: [f32; 2] = [1256.0, 624.0];
+
+/// The key section is a column down the right-hand side.
+const KEY_COLUMN_LEFT: f32 = 936.0;
+const KEY_COLUMN_WIDTH: f32 = 304.0;
+
+/// The rings of the circle of fifths: which chords, inner radius, outer radius.
+const RINGS: [(Ring, f32, f32); 3] = [(Ring::Major, 82.0, 116.0), (Ring::Minor, 52.0, 80.0), (Ring::Dim, 32.0, 50.0)];
 
 const BACKGROUND: Color32 = Color32::from_rgb(0x15, 0x17, 0x1d);
 const PANEL: Color32 = Color32::from_rgb(0x1e, 0x21, 0x29);
@@ -100,6 +109,13 @@ pub struct PosyApp {
     dialog: Dialog,
     status: Option<(String, Instant)>,
 
+    /// The chosen progression, as a place in the list.
+    progression: Option<usize>,
+    playing: bool,
+    sent_progression: Option<Steps>,
+    /// The key held by pressing one of the chords-in-key buttons.
+    chord_button_note: Option<u8>,
+
     mouse_note: Option<u8>,
     key_notes: HashMap<Key, u8>,
     key_pads: [bool; 8],
@@ -138,6 +154,10 @@ impl PosyApp {
             user,
             dialog: Dialog::None,
             status: None,
+            progression: None,
+            playing: false,
+            sent_progression: None,
+            chord_button_note: None,
             mouse_note: None,
             key_notes: HashMap::new(),
             key_pads: [false; 8],
@@ -152,6 +172,7 @@ impl PosyApp {
             if let Some(session) = presets::load_session() {
                 app.params = session.params;
                 app.tempo = session.tempo;
+                app.progression = session.progression.as_deref().and_then(progression_index);
                 app.current = session.preset.map(|name| Current { name, user: session.preset_is_user });
                 app.loaded = app.current_preset().map(|p| p.params).unwrap_or(session.params);
                 if app.current_preset().is_none() {
@@ -305,6 +326,8 @@ impl PosyApp {
             } else if let Some(index) = pad_for_key(key) {
                 self.key_pads[index] = true;
                 self.send(Msg::Key(KeyEvent::Pad { index, down: true }));
+            } else if key == Key::Space {
+                self.toggle_playing();
             } else if key == Key::Z {
                 self.octave = (self.octave - 1).max(-2);
             } else if key == Key::X {
@@ -321,7 +344,7 @@ impl PosyApp {
         painter.circle_filled(pos2(89.5, 37.5), 3.5, CORAL);
         painter.text(pos2(104.0, 32.0), Align2::LEFT_CENTER, "one-key chords", regular(12.0), MUTED);
 
-        let row = Rect::from_min_size(pos2(16.0, 16.0), vec2(908.0, 28.0));
+        let row = Rect::from_min_size(pos2(16.0, 16.0), vec2(WINDOW_SIZE[0] - 32.0, 28.0));
         let scale_rect = Rect::from_min_max(pos2(row.right() - 150.0, row.top()), row.right_bottom());
         let key_rect = Rect::from_min_size(pos2(scale_rect.left() - 72.0, row.top()), vec2(64.0, 28.0));
         let lock_rect = Rect::from_min_size(pos2(key_rect.left() - 100.0, row.top()), vec2(92.0, 28.0));
@@ -627,6 +650,13 @@ impl PosyApp {
             }
         }
 
+        // With key lock on, a dot marks each key that belongs to the key; the tonic's is coral.
+        let (key_lock, key_root, scale_steps) = (self.params.key_lock, self.params.key_root, self.params.scale.steps());
+        let scale_dot = |note: u8| -> Option<Color32> {
+            let above_tonic = (i32::from(note) - key_root).rem_euclid(12);
+            (key_lock && scale_steps.contains(&above_tonic)).then_some(if above_tonic == 0 { CORAL } else { mix(TEAL, BACKGROUND, 0.15) })
+        };
+
         let keyswitches = self.params.keyswitches;
         let sounding = |note: u8| display.sounding & (1u128 << note) != 0;
         let key_held = |note: u8| display.held_keys & (1u128 << note) != 0;
@@ -650,6 +680,12 @@ impl PosyApp {
             let shape = Rect::from_min_max(key_rect.min - vec2(0.0, 4.0), key_rect.max - vec2(1.0, 0.0));
             painter.rect_filled(shape, Rounding::same(3.0), fill);
 
+            if switch.is_none() {
+                if let Some(colour) = scale_dot(note) {
+                    painter.circle_filled(pos2(key_rect.center().x - 0.5, key_rect.bottom() - 24.0), 2.5, colour);
+                }
+            }
+
             let label_pos = pos2(key_rect.center().x - 0.5, key_rect.bottom() - 9.0);
             if let Some(index) = switch {
                 painter.text(label_pos, Align2::CENTER_CENTER, PAD_LABELS[index], bold(10.5), BACKGROUND);
@@ -671,6 +707,228 @@ impl PosyApp {
             };
             let shape = Rect::from_min_max(key_rect.min - vec2(0.0, 4.0), key_rect.max);
             painter.rect_filled(shape, Rounding::same(2.5), fill);
+            if !unused {
+                if let Some(colour) = scale_dot(note) {
+                    painter.circle_filled(pos2(key_rect.center().x, key_rect.bottom() - 9.0), 2.5, colour);
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- the key
+
+    fn toggle_playing(&mut self) {
+        self.playing = !self.playing && self.progression.is_some();
+        if self.playing {
+            // A progression is its key's own chords, so it plays with key lock on.
+            self.params.key_lock = true;
+        }
+    }
+
+    /// Keeps the audio thread's copy of the progression in step with the key and the choice here.
+    fn sync_progression(&mut self) {
+        // Major keys and minor keys have their own progressions.
+        if self.progression.is_some_and(|index| PROGRESSIONS[index].minor != is_minor(self.params.scale)) {
+            self.progression = None;
+        }
+        if self.progression.is_none() {
+            self.playing = false;
+        }
+
+        let wanted = match (self.playing, self.progression) {
+            (true, Some(index)) => Some(PROGRESSIONS[index].steps(self.params.key_root, self.params.scale)),
+            _ => None,
+        };
+        if wanted != self.sent_progression {
+            self.send(Msg::Progression(wanted));
+            self.sent_progression = wanted;
+        }
+    }
+
+    /// The circle of fifths. Click a major or minor chord to make it the key.
+    fn key_panel(&mut self, ui: &mut egui::Ui, rect: Rect, display: &Display) {
+        let painter = ui.painter().clone();
+        panel(&painter, rect, Some("KEY"));
+
+        let (key_root, scale) = (self.params.key_root, self.params.scale);
+        let key_name = format!("{} {}", pitch_class_name(key_root), scale.label().to_lowercase());
+        painter.text(rect.right_top() + vec2(-14.0, 18.0), Align2::RIGHT_CENTER, key_name, regular(12.0), TEXT);
+
+        let outer_radius = RINGS[0].2;
+        let centre = pos2(rect.center().x, rect.top() + 36.0 + outer_radius);
+
+        // What lights up: the chords of the key, those in the chosen progression, the tonic, and what is sounding.
+        let place = |chord: &crate::key::KeyChord| circle_place(chord.root, chord.triad);
+        let in_key = chords_in_key(key_root, scale);
+        let fits: Vec<(Ring, usize)> = in_key.iter().filter_map(place).collect();
+        let tonic = place(&in_key[0]);
+        let in_progression: Vec<(Ring, usize)> = self
+            .progression
+            .map(|index| PROGRESSIONS[index].chords(key_root, scale).iter().filter_map(place).collect())
+            .unwrap_or_default();
+        let sounding = display.chord.and_then(|(root, mask)| circle_place(root, Triad::from_intervals(mask)?));
+
+        let place_at = |pos: Pos2| -> Option<(Ring, usize)> {
+            let offset = pos - centre;
+            let radius = offset.length();
+            let ring = RINGS.iter().find(|(_, inner, outer)| (*inner..=*outer).contains(&radius))?.0;
+            let turn = offset.x.atan2(-offset.y) / TAU; // clockwise from twelve o'clock
+            Some((ring, ((turn * 12.0).round() as i32).rem_euclid(12) as usize))
+        };
+
+        let response = ui.interact(Rect::from_center_size(centre, Vec2::splat(outer_radius * 2.0)), ui.id().with("circle"), Sense::click());
+        let hovered = response.hover_pos().and_then(place_at).filter(|(ring, _)| *ring != Ring::Dim);
+        if hovered.is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if response.clicked() {
+            if let Some((ring, position)) = hovered {
+                self.params.key_root = circle_root(ring, position);
+                self.params.scale = if ring == Ring::Major { Scale::Major } else { Scale::Minor };
+                self.params.key_lock = true;
+            }
+        }
+
+        for (ring, inner, outer) in RINGS {
+            let middle = (inner + outer) / 2.0;
+            let half_sweep = TAU / 24.0 - 1.0 / middle; // leaves a small gap between neighbours
+
+            for position in 0..12 {
+                let here = Some((ring, position));
+                let lit = fits.contains(&(ring, position));
+                let (fill, text) = if sounding == here {
+                    (GOLD, BACKGROUND)
+                } else if tonic == here {
+                    (CORAL, BACKGROUND)
+                } else if in_progression.contains(&(ring, position)) {
+                    (TEAL, BACKGROUND)
+                } else if lit {
+                    (mix(PAD, TEAL, 0.38), TEXT)
+                } else if ring == Ring::Dim {
+                    (mix(PANEL, PAD, 0.55), MUTED)
+                } else {
+                    (PAD, MUTED)
+                };
+                let fill = if hovered == here { brighter(fill, 0.12) } else { fill };
+
+                let angle = position as f32 * TAU / 12.0;
+                painter.add(Shape::line(arc(centre, middle, angle - half_sweep, angle + half_sweep), stroke(outer - inner, fill)));
+
+                let (triad, font) = match ring {
+                    Ring::Major => (Triad::Major, bold(13.0)),
+                    Ring::Minor => (Triad::Minor, bold(11.0)),
+                    Ring::Dim => (Triad::Dim, regular(9.5)),
+                };
+                // The diminished ring is small, so it only names the chords that matter.
+                if ring != Ring::Dim || lit || sounding == here {
+                    let name = triad_name(circle_root(ring, position), triad);
+                    painter.text(on_circle(centre, middle, angle), Align2::CENTER_CENTER, name, font, text);
+                }
+            }
+        }
+    }
+
+    /// The seven chords of the key as buttons, and the progression list with its player.
+    fn progression_panel(&mut self, ui: &mut egui::Ui, rect: Rect, display: &Display) {
+        let painter = ui.painter().clone();
+        panel(&painter, rect, Some("CHORDS IN KEY"));
+
+        let inner = Rect::from_min_max(rect.min + vec2(14.0, 34.0), rect.max - vec2(14.0, 12.0));
+        let (key_root, scale) = (self.params.key_root, self.params.scale);
+        let in_key = chords_in_key(key_root, scale);
+        let sounding = display.chord.and_then(|(root, mask)| Some((root, Triad::from_intervals(mask)?)));
+        let chosen = self.progression.map(|index| &PROGRESSIONS[index]);
+        let gap = 4.0;
+
+        // One button per chord: hold it to hear the chord.
+        let width = (inner.width() - 6.0 * gap) / 7.0;
+        let mut pressed = None;
+        for (index, chord) in in_key.iter().enumerate() {
+            let cell = Rect::from_min_size(pos2(inner.left() + index as f32 * (width + gap), inner.top()), vec2(width, 42.0));
+            let response = ui.interact(cell, ui.id().with(("in-key", index)), Sense::click_and_drag());
+            if response.is_pointer_button_down_on() {
+                pressed = Some(chord.note);
+            }
+
+            let lit = sounding == Some((chord.root, chord.triad));
+            let fill = if lit {
+                GOLD
+            } else if response.hovered() {
+                brighter(PAD, 0.1)
+            } else {
+                PAD
+            };
+            painter.rect_filled(cell, Rounding::same(7.0), fill);
+            if !lit && chosen.is_some_and(|p| p.degrees.contains(&(index as u8))) {
+                painter.rect_stroke(cell.shrink(0.75), Rounding::same(7.0), stroke(1.5, TEAL));
+            }
+
+            let x = cell.center().x;
+            let numeral_colour = if lit { mix(BACKGROUND, GOLD, 0.3) } else { MUTED };
+            painter.text(pos2(x, cell.top() + 12.0), Align2::CENTER_CENTER, chord.numeral(), regular(10.0), numeral_colour);
+            painter.text(pos2(x, cell.top() + 28.0), Align2::CENTER_CENTER, chord.name(), bold(12.5), if lit { BACKGROUND } else { TEXT });
+        }
+
+        if pressed != self.chord_button_note {
+            if let Some(note) = self.chord_button_note.take() {
+                self.send(Msg::Key(KeyEvent::Up { note }));
+            }
+            if let Some(note) = pressed {
+                self.params.key_lock = true;
+                self.chord_button_note = Some(note);
+                self.send(Msg::Key(KeyEvent::Down { note, velocity: 96 }));
+            }
+        }
+
+        // The progression list and its play button.
+        let top = inner.top() + 52.0;
+        let labels: Vec<(Option<usize>, String)> = std::iter::once((None, "No progression".to_string()))
+            .chain(PROGRESSIONS.iter().enumerate().filter(|(_, p)| p.minor == is_minor(scale)).map(|(index, p)| (Some(index), p.label(scale))))
+            .collect();
+        let options: Vec<(Option<usize>, &str)> = labels.iter().map(|(index, label)| (*index, label.as_str())).collect();
+        combo(ui, Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width() - 40.0, 28.0)), "progression", &mut self.progression, &options);
+
+        let play = Rect::from_min_size(pos2(inner.right() - 34.0, top), vec2(34.0, 28.0));
+        let can_play = self.progression.is_some();
+        let response = ui.interact(play, ui.id().with("play"), if can_play { Sense::click() } else { Sense::hover() });
+        let fill = if self.playing { CORAL } else { PAD };
+        let fill = if can_play && response.hovered() { brighter(fill, 0.1) } else { fill };
+        let icon = if self.playing {
+            BACKGROUND
+        } else if can_play {
+            TEXT
+        } else {
+            darker(MUTED, 0.35)
+        };
+        painter.rect_filled(play, Rounding::same(7.0), fill);
+        let middle = play.center();
+        if self.playing {
+            painter.rect_filled(Rect::from_center_size(middle, Vec2::splat(10.0)), Rounding::same(1.5), icon);
+        } else {
+            let triangle = vec![middle + vec2(-4.0, -6.5), middle + vec2(-4.0, 6.5), middle + vec2(7.0, 0.0)];
+            painter.add(Shape::convex_polygon(triangle, icon, Stroke::NONE));
+        }
+        if can_play && response.clicked() {
+            self.toggle_playing();
+        }
+
+        // The chords of the progression in this key; the one sounding is lit.
+        let top = top + 36.0;
+        let Some(progression) = self.progression.map(|index| &PROGRESSIONS[index]) else {
+            let hint = "Pick a progression to hear it in this key,\none chord to a bar. Space starts and stops it.";
+            painter.text(pos2(inner.center().x, top + 30.0), Align2::CENTER_CENTER, hint, regular(12.0), MUTED);
+            return;
+        };
+
+        let chords = progression.chords(key_root, scale);
+        let per_row = if chords.len() <= 6 { chords.len() } else { chords.len().div_ceil(2) };
+        let width = (inner.width() - (per_row - 1) as f32 * gap) / per_row as f32;
+        for (index, chord) in chords.iter().enumerate() {
+            let (row, column) = ((index / per_row) as f32, (index % per_row) as f32);
+            let cell = Rect::from_min_size(pos2(inner.left() + column * (width + gap), top + row * 34.0), vec2(width, 30.0));
+            let current = self.playing && display.progression_step == Some(index);
+            painter.rect_filled(cell, Rounding::same(7.0), if current { GOLD } else { mix(PAD, TEAL, 0.38) });
+            painter.text(cell.center(), Align2::CENTER_CENTER, chord.name(), bold(12.5), if current { BACKGROUND } else { TEXT });
         }
     }
 
@@ -697,10 +955,10 @@ impl PosyApp {
         };
 
         let galley = painter.layout_no_wrap(text, regular(11.0), colour);
-        let clip = Rect::from_min_max(pos2(16.0, y - 10.0), pos2(820.0, y + 10.0));
+        let clip = Rect::from_min_max(pos2(16.0, y - 10.0), pos2(WINDOW_SIZE[0] - 120.0, y + 10.0));
         painter.with_clip_rect(clip).galley(pos2(20.0, y - galley.size().y / 2.0), galley, colour);
 
-        if flat_button(ui, Rect::from_min_size(pos2(832.0, y - 10.0), vec2(92.0, 20.0)), "Rescan MIDI", false, true) {
+        if flat_button(ui, Rect::from_min_size(pos2(WINDOW_SIZE[0] - 108.0, y - 10.0), vec2(92.0, 20.0)), "Rescan MIDI", false, true) {
             self.midi = MidiInputs::default();
             self.midi = midi::connect_all(&self.messages);
             let count = self.midi.names.len();
@@ -782,10 +1040,10 @@ impl PosyApp {
         ctx.request_repaint();
 
         if self.frame == 3 {
-            for index in [1, 5, 7] {
-                self.send(Msg::Key(KeyEvent::Pad { index, down: true }));
-            }
-            self.send(Msg::Key(KeyEvent::Down { note: 69, velocity: 90 }));
+            // The "Pop" progression playing in C major, with sevenths.
+            self.params.ext_min7 = true;
+            self.progression = progression_index("pop");
+            self.toggle_playing();
             if self.screenshot_dialog {
                 self.params.reverb = 0.6;
                 self.dialog = Dialog::SaveAs { name: "My Felt Keys".into(), focus: true };
@@ -844,12 +1102,17 @@ impl eframe::App for PosyApp {
             self.pad_panel(ui, pad_rect, &display);
             self.play_panel(ui, play_rect);
 
+            let column = |y: f32, height: f32| Rect::from_min_size(pos2(KEY_COLUMN_LEFT, y), vec2(KEY_COLUMN_WIDTH, height));
+            self.key_panel(ui, column(top, 280.0), &display);
+            self.progression_panel(ui, column(top + 292.0, 204.0), &display);
+
             self.knob_panel(ui, Rect::from_min_size(pos2(16.0, 348.0), vec2(908.0, 118.0)));
             self.keyboard(ui, Rect::from_min_size(pos2(16.0, 478.0), vec2(908.0, 118.0)), &display);
             self.footer(ui);
         });
 
         self.dialogs(ctx);
+        self.sync_progression();
 
         if self.sent_params != Some(self.params) {
             self.params = self.params.sanitised();
@@ -876,6 +1139,7 @@ impl eframe::App for PosyApp {
             preset: self.current.as_ref().map(|c| c.name.clone()),
             preset_is_user: self.current.as_ref().is_some_and(|c| c.user),
             tempo: self.tempo,
+            progression: self.progression.map(|index| PROGRESSIONS[index].id.to_string()),
         };
         if let Err(error) = presets::save_session(&session) {
             eprintln!("Could not save the session: {error}");

@@ -61,6 +61,9 @@ struct Chord
 /** Builds the chord for a spec. */
 Chord buildChord (const ChordSpec& spec);
 
+/** Semitones above the tonic for each of the seven degrees of a scale. */
+std::array<int, 7> scaleIntervals (Scale);
+
 /** "C", "C#", ... for a pitch class 0..11. */
 const char* pitchClassName (int pitchClass);
 

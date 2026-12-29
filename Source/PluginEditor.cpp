@@ -2,7 +2,8 @@
 
 namespace
 {
-    constexpr int editorWidth = 940;
+    constexpr int editorWidth = 1256;
+    constexpr int keyColumnWidth = 304;
     constexpr int editorHeight = 612;
 
     // Places in the preset list: built-in presets count up from the first number, your own from the second.
@@ -12,6 +13,37 @@ namespace
     juce::Font font (float height, bool bold = false)
     {
         return juce::FontOptions (height, bold ? juce::Font::bold : juce::Font::plain);
+    }
+
+    juce::String utf8 (const std::string& text)
+    {
+        return juce::String::fromUTF8 (text.c_str());
+    }
+
+    /** The rings of the circle of fifths, from the outside in. */
+    struct RingShape
+    {
+        posy::Ring ring;
+        posy::Triad triad;
+        float inner, outer, fontHeight;
+        bool bold;
+    };
+
+    constexpr RingShape ringShapes[] = {
+        { posy::Ring::Major, posy::Triad::Major, 82.0f, 116.0f, 13.0f, true },
+        { posy::Ring::Minor, posy::Triad::Minor, 52.0f, 80.0f, 11.0f, true },
+        { posy::Ring::Dim, posy::Triad::Dim, 32.0f, 50.0f, 9.5f, false } };
+
+    /** The triad of the chord being played, from the performer's display word. */
+    std::optional<std::pair<int, posy::Triad>> triadOfChord (uint32_t chordBits)
+    {
+        if ((chordBits & 0x80000000u) == 0)
+            return std::nullopt;
+
+        if (const auto triad = posy::triadFromIntervals (chordBits & 0xffffffu))
+            return std::pair { (int) ((chordBits >> 24) & 0xfu), *triad };
+
+        return std::nullopt;
     }
 }
 
@@ -212,6 +244,24 @@ void PosyKeyboard::setSounding (uint64_t low, uint64_t high)
     }
 }
 
+void PosyKeyboard::setScaleShown (bool shouldShow, int keyRoot, posy::Scale scale)
+{
+    scaleShown = shouldShow;
+    scaleRoot = keyRoot;
+    scaleSteps = posy::scaleIntervals (scale);
+    repaint();
+}
+
+std::optional<juce::Colour> PosyKeyboard::scaleDot (int note) const
+{
+    const int aboveTonic = ((note - scaleRoot) % 12 + 12) % 12;
+
+    if (! scaleShown || std::find (scaleSteps.begin(), scaleSteps.end(), aboveTonic) == scaleSteps.end())
+        return std::nullopt;
+
+    return aboveTonic == 0 ? colours::coral : colours::teal.interpolatedWith (colours::background, 0.15f);
+}
+
 void PosyKeyboard::setKeyswitchesShown (bool shouldShow)
 {
     if (keyswitchesShown != shouldShow)
@@ -249,6 +299,12 @@ void PosyKeyboard::drawWhiteNote (int note, juce::Graphics& g, juce::Rectangle<f
     g.setColour (fill);
     g.fillRoundedRectangle (area.withTrimmedRight (1.0f).withTrimmedTop (-4.0f), 3.0f);
 
+    if (const auto dot = scaleDot (note); dot.has_value() && keyswitch < 0)
+    {
+        g.setColour (*dot);
+        g.fillEllipse (juce::Rectangle<float> (5.0f, 5.0f).withCentre ({ area.getCentreX() - 0.5f, area.getBottom() - 24.0f }));
+    }
+
     const auto labelArea = area.withTrimmedRight (1.0f).removeFromBottom (18.0f);
 
     if (keyswitch >= 0)
@@ -277,6 +333,269 @@ void PosyKeyboard::drawBlackNote (int note, juce::Graphics& g, juce::Rectangle<f
 
     g.setColour (fill);
     g.fillRoundedRectangle (area.withTrimmedTop (-4.0f), 2.5f);
+
+    if (const auto dot = scaleDot (note); dot.has_value() && ! unused)
+    {
+        g.setColour (*dot);
+        g.fillEllipse (juce::Rectangle<float> (5.0f, 5.0f).withCentre ({ area.getCentreX(), area.getBottom() - 9.0f }));
+    }
+}
+
+//==============================================================================
+void CircleOfFifths::setKey (int newKeyRoot, posy::Scale newScale, int newProgression)
+{
+    keyRoot = newKeyRoot;
+    scale = newScale;
+    progression = newProgression;
+    repaint();
+}
+
+void CircleOfFifths::setSounding (uint32_t chordBits)
+{
+    std::optional<posy::CirclePlace> place;
+    if (const auto chord = triadOfChord (chordBits))
+        place = posy::circlePlace (chord->first, chord->second);
+
+    if (! (place == sounding))
+    {
+        sounding = place;
+        repaint();
+    }
+}
+
+std::optional<posy::CirclePlace> CircleOfFifths::placeAt (juce::Point<float> point) const
+{
+    const auto offset = point - getLocalBounds().toFloat().getCentre();
+    const float radius = offset.getDistanceFromOrigin();
+
+    for (const auto& shape : ringShapes)
+    {
+        if (radius >= shape.inner && radius <= shape.outer)
+        {
+            // Clockwise from twelve o'clock, in twelfths of a turn.
+            const float turn = std::atan2 (offset.x, -offset.y) / juce::MathConstants<float>::twoPi;
+            return posy::CirclePlace { shape.ring, ((juce::roundToInt (turn * 12.0f) % 12) + 12) % 12 };
+        }
+    }
+
+    return std::nullopt;
+}
+
+void CircleOfFifths::paint (juce::Graphics& g)
+{
+    const auto centre = getLocalBounds().toFloat().getCentre();
+    const auto place = [] (const posy::KeyChord& chord) { return posy::circlePlace (chord.root, chord.triad); };
+    const auto contains = [] (const std::vector<posy::CirclePlace>& places, posy::CirclePlace p)
+    {
+        return std::find (places.begin(), places.end(), p) != places.end();
+    };
+
+    // What lights up: the chords of the key, those in the chosen progression, the tonic, and what is sounding.
+    const auto inKey = posy::chordsInKey (keyRoot, scale);
+    const auto tonic = place (inKey[0]);
+    std::vector<posy::CirclePlace> fits, inProgression;
+
+    for (const auto& chord : inKey)
+        if (const auto p = place (chord))
+            fits.push_back (*p);
+
+    if (progression >= 0 && progression < (int) posy::progressions().size())
+        for (const auto& chord : posy::progressionChords (posy::progressions()[(size_t) progression], keyRoot, scale))
+            if (const auto p = place (chord))
+                inProgression.push_back (*p);
+
+    for (const auto& shape : ringShapes)
+    {
+        const float middle = (shape.inner + shape.outer) * 0.5f;
+        const float halfSweep = juce::MathConstants<float>::pi / 12.0f - 1.0f / middle;  // leaves a small gap between neighbours
+
+        for (int position = 0; position < 12; ++position)
+        {
+            const posy::CirclePlace here { shape.ring, position };
+            const bool lit = contains (fits, here);
+            auto fill = colours::pad;
+            auto text = colours::muted;
+
+            if (sounding == here)                    { fill = colours::gold;  text = colours::background; }
+            else if (tonic == here)                  { fill = colours::coral; text = colours::background; }
+            else if (contains (inProgression, here)) { fill = colours::teal;  text = colours::background; }
+            else if (lit)                            { fill = colours::pad.interpolatedWith (colours::teal, 0.38f); text = colours::text; }
+            else if (shape.ring == posy::Ring::Dim)  { fill = colours::panel.interpolatedWith (colours::pad, 0.55f); }
+
+            if (hovered == here && shape.ring != posy::Ring::Dim)
+                fill = fill.brighter (0.12f);
+
+            const float angle = (float) position * juce::MathConstants<float>::twoPi / 12.0f;
+            juce::Path arc;
+            arc.addCentredArc (centre.x, centre.y, middle, middle, 0.0f, angle - halfSweep, angle + halfSweep, true);
+            g.setColour (fill);
+            g.strokePath (arc, juce::PathStrokeType (shape.outer - shape.inner));
+
+            // The diminished ring is small, so it only names the chords that matter.
+            if (shape.ring != posy::Ring::Dim || lit || sounding == here)
+            {
+                const auto at = centre + juce::Point<float> (std::sin (angle), -std::cos (angle)) * middle;
+                g.setColour (text);
+                g.setFont (font (shape.fontHeight, shape.bold));
+                g.drawText (utf8 (posy::triadName (posy::circleRoot (shape.ring, position), shape.triad)),
+                            juce::Rectangle<float> (44.0f, 18.0f).withCentre (at), juce::Justification::centred, false);
+            }
+        }
+    }
+}
+
+void CircleOfFifths::setHovered (std::optional<posy::CirclePlace> place)
+{
+    if (place.has_value() && place->ring == posy::Ring::Dim)
+        place.reset();
+
+    if (! (place == hovered))
+    {
+        hovered = place;
+        setMouseCursor (hovered.has_value() ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+        repaint();
+    }
+}
+
+void CircleOfFifths::mouseMove (const juce::MouseEvent& event)  { setHovered (placeAt (event.position)); }
+void CircleOfFifths::mouseExit (const juce::MouseEvent&)        { setHovered (std::nullopt); }
+
+void CircleOfFifths::mouseUp (const juce::MouseEvent& event)
+{
+    const auto place = placeAt (event.position);
+
+    if (place.has_value() && place->ring != posy::Ring::Dim && event.mouseWasClicked() && onKeyChosen != nullptr)
+        onKeyChosen (posy::circleRoot (place->ring, place->position), place->ring == posy::Ring::Minor);
+}
+
+//==============================================================================
+void KeyChordStrip::setKey (int keyRoot, posy::Scale scale, int newProgression)
+{
+    chords = posy::chordsInKey (keyRoot, scale);
+    progression = newProgression;
+    repaint();
+}
+
+void KeyChordStrip::setSounding (uint32_t chordBits)
+{
+    const auto chord = triadOfChord (chordBits);
+    const int root = chord.has_value() ? chord->first : -1;
+    const auto triad = chord.has_value() ? chord->second : posy::Triad::Major;
+
+    if (root != soundingRoot || triad != soundingTriad)
+    {
+        soundingRoot = root;
+        soundingTriad = triad;
+        repaint();
+    }
+}
+
+juce::Rectangle<float> KeyChordStrip::cell (int index) const
+{
+    const float gap = 4.0f;
+    const float width = ((float) getWidth() - 6.0f * gap) / 7.0f;
+    return { (float) index * (width + gap), 0.0f, width, (float) getHeight() };
+}
+
+int KeyChordStrip::indexAt (juce::Point<float> point) const
+{
+    for (int i = 0; i < 7; ++i)
+        if (cell (i).contains (point))
+            return i;
+    return -1;
+}
+
+void KeyChordStrip::paint (juce::Graphics& g)
+{
+    const auto& all = posy::progressions();
+    const posy::Progression* chosen = progression >= 0 && progression < (int) all.size() ? &all[(size_t) progression] : nullptr;
+
+    for (int i = 0; i < 7; ++i)
+    {
+        const auto& chord = chords[(size_t) i];
+        const auto area = cell (i);
+        const bool lit = chord.root == soundingRoot && chord.triad == soundingTriad;
+        const bool used = chosen != nullptr && std::find (chosen->degrees, chosen->degrees + chosen->numDegrees, i) != chosen->degrees + chosen->numDegrees;
+
+        g.setColour (lit ? colours::gold : i == hovered ? colours::pad.brighter (0.1f) : colours::pad);
+        g.fillRoundedRectangle (area, 7.0f);
+
+        // A teal outline marks the chords of the chosen progression.
+        if (used && ! lit)
+        {
+            g.setColour (colours::teal);
+            g.drawRoundedRectangle (area.reduced (0.75f), 7.0f, 1.5f);
+        }
+
+        g.setColour (lit ? colours::background.interpolatedWith (colours::gold, 0.3f) : colours::muted);
+        g.setFont (font (10.0f));
+        g.drawText (utf8 (chord.numeral()), area.withHeight (14.0f).translated (0.0f, 5.0f), juce::Justification::centred, false);
+        g.setColour (lit ? colours::background : colours::text);
+        g.setFont (font (12.5f, true));
+        g.drawText (utf8 (chord.name()), area.withTrimmedTop (19.0f).withHeight (18.0f), juce::Justification::centred, false);
+    }
+}
+
+void KeyChordStrip::mouseDown (const juce::MouseEvent& event)
+{
+    release();
+
+    if (const int index = indexAt (event.position); index >= 0)
+    {
+        heldNote = chords[(size_t) index].note;
+        if (onKey != nullptr)
+            onKey (heldNote, true);
+    }
+}
+
+void KeyChordStrip::mouseUp (const juce::MouseEvent&)  { release(); }
+
+void KeyChordStrip::release()
+{
+    if (const int note = std::exchange (heldNote, -1); note >= 0 && onKey != nullptr)
+        onKey (note, false);
+}
+
+void KeyChordStrip::mouseMove (const juce::MouseEvent& event)
+{
+    if (const int index = indexAt (event.position); index != hovered)
+    {
+        hovered = index;
+        repaint();
+    }
+}
+
+void KeyChordStrip::mouseExit (const juce::MouseEvent&)
+{
+    hovered = -1;
+    repaint();
+}
+
+//==============================================================================
+void PlayButton::paintButton (juce::Graphics& g, bool over, bool down)
+{
+    const bool playing = getToggleState();
+    auto fill = playing ? colours::coral : colours::pad;
+    if (down)                       fill = fill.darker (0.12f);
+    else if (over && isEnabled())   fill = fill.brighter (0.1f);
+
+    const auto area = getLocalBounds().toFloat();
+    g.setColour (fill);
+    g.fillRoundedRectangle (area.reduced (0.5f), 7.0f);
+
+    const auto centre = area.getCentre();
+    g.setColour (playing ? colours::background : isEnabled() ? colours::text : colours::muted.darker (0.35f));
+
+    if (playing)
+    {
+        g.fillRoundedRectangle (juce::Rectangle<float> (10.0f, 10.0f).withCentre (centre), 1.5f);
+    }
+    else
+    {
+        juce::Path triangle;
+        triangle.addTriangle (centre.x - 4.0f, centre.y - 6.5f, centre.x - 4.0f, centre.y + 6.5f, centre.x + 7.0f, centre.y);
+        g.fillPath (triangle);
+    }
 }
 
 //==============================================================================
@@ -346,6 +665,46 @@ PosyEditor::PosyEditor (PosyProcessor& p)
         addAndMakeVisible (component);
 
     reloadUserPresets();
+
+    // The key: circle of fifths, the chords of the key, and progressions.
+    circle.setComponentID ("circle");
+    circle.onKeyChosen = [this] (int keyRoot, bool minor)
+    {
+        // Picking a key here also turns key lock on, so the keys play its chords.
+        setParameter (ids::keyRoot, (float) keyRoot);
+        setParameter (ids::scale, minor ? 1.0f : 0.0f);
+        setParameter (ids::keyLock, 1.0f);
+    };
+    keyChords.setComponentID ("keyChords");
+    keyChords.onKey = [this] (int note, bool down)
+    {
+        if (down)
+        {
+            setParameter (ids::keyLock, 1.0f);
+            processor.keyboardState.noteOn (1, note, 0.75f);
+        }
+        else
+        {
+            processor.keyboardState.noteOff (1, note, 0.0f);
+        }
+    };
+    progressionBox.setComponentID ("progressionList");
+    progressionBox.onChange = [this]
+    {
+        const int id = progressionBox.getSelectedId();
+        processor.setProgression (id >= 2 ? id - 2 : -1);
+    };
+    playButton.setComponentID ("progressionPlay");
+    playButton.onClick = [this]
+    {
+        const bool shouldPlay = ! processor.isProgressionPlaying();
+        if (shouldPlay)
+            setParameter (ids::keyLock, 1.0f);  // a progression is its key's own chords
+        processor.setProgressionPlaying (shouldPlay);
+    };
+
+    for (auto* component : std::initializer_list<juce::Component*> { &circle, &keyChords, &progressionBox, &playButton })
+        addAndMakeVisible (component);
 
     const std::pair<juce::ToggleButton*, const char*> toggles[] = {
         { &keyLockButton, ids::keyLock }, { &bassButton, ids::bass }, { &keyswitchButton, ids::keyswitches } };
@@ -455,6 +814,94 @@ void PosyEditor::setUpCombo (juce::ComboBox& box, const char* paramId)
 
     addAndMakeVisible (box);
     comboAttachments.push_back (std::make_unique<ComboAttachment> (processor.apvts, paramId, box));
+}
+
+//==============================================================================
+void PosyEditor::setParameter (const char* paramId, float value)
+{
+    if (auto* parameter = processor.apvts.getParameter (paramId))
+    {
+        const float target = parameter->convertTo0to1 (value);
+
+        if (std::abs (target - parameter->getValue()) > 1.0e-6f)
+        {
+            parameter->beginChangeGesture();
+            parameter->setValueNotifyingHost (target);
+            parameter->endChangeGesture();
+        }
+    }
+}
+
+/** Keeps the circle, the chords of the key and the progression controls in step with the settings. */
+void PosyEditor::updateKeySection (uint32_t chordBits, bool chordChanged)
+{
+    const auto raw = [this] (const char* id) { return processor.apvts.getRawParameterValue (id)->load(); };
+    const int keyRoot = juce::roundToInt (raw (ids::keyRoot));
+    const int scaleIndex = juce::roundToInt (raw (ids::scale));
+    const auto scale = (posy::Scale) scaleIndex;
+    const bool keyLock = raw (ids::keyLock) > 0.5f;
+    const auto& all = posy::progressions();
+
+    // Major keys and minor keys have their own progressions.
+    int chosen = processor.progression();
+    if (chosen >= 0 && all[(size_t) chosen].minor != posy::isMinorScale (scale))
+    {
+        processor.setProgression (-1);
+        chosen = -1;
+    }
+
+    const bool playing = processor.isProgressionPlaying();
+    const int step = playing ? processor.progressionStep() : -1;
+    const bool keyChanged = firstUpdate || keyRoot != lastKeyRoot || scaleIndex != lastScale;
+
+    if (keyChanged || chosen != lastProgression)
+    {
+        if (firstUpdate || scaleIndex != lastScale)
+        {
+            // The list shows each progression in the numerals of this scale.
+            progressionBox.clear (juce::dontSendNotification);
+            progressionBox.addItem ("No progression", 1);
+            for (size_t i = 0; i < all.size(); ++i)
+                if (all[i].minor == posy::isMinorScale (scale))
+                    progressionBox.addItem (utf8 (posy::progressionLabel (all[i], scale)), (int) i + 2);
+        }
+
+        progressionBox.setSelectedId (chosen >= 0 ? chosen + 2 : 1, juce::dontSendNotification);
+        playButton.setEnabled (chosen >= 0);
+        circle.setKey (keyRoot, scale, chosen);
+        keyChords.setKey (keyRoot, scale, chosen);
+
+        stepNames.clear();
+        if (chosen >= 0)
+            for (const auto& chord : posy::progressionChords (all[(size_t) chosen], keyRoot, scale))
+                stepNames.add (utf8 (chord.name()));
+
+        keyText = juce::String (posy::pitchClassName (keyRoot)) + " " + scaleBox.getItemText (scaleIndex).toLowerCase();
+        repaint (keyPanel);
+        repaint (progressionPanel);
+    }
+
+    if (keyChanged || keyLock != lastKeyLock)
+        keyboard.setScaleShown (keyLock, keyRoot, scale);
+
+    if (firstUpdate || playing != lastPlaying || step != lastStep)
+    {
+        playButton.setToggleState (playing, juce::dontSendNotification);
+        repaint (progressionPanel);
+    }
+
+    if (chordChanged)
+    {
+        circle.setSounding (chordBits);
+        keyChords.setSounding (chordBits);
+    }
+
+    lastKeyRoot = keyRoot;
+    lastScale = scaleIndex;
+    lastKeyLock = keyLock;
+    lastProgression = chosen;
+    lastPlaying = playing;
+    lastStep = step;
 }
 
 //==============================================================================
@@ -700,6 +1147,9 @@ void PosyEditor::timerCallback()
         repaint (chordPanel);
     }
 
+    const bool chordChanged = firstUpdate || chordBits != lastChord;
+    updateKeySection (chordBits, chordChanged);
+
     if (firstUpdate || chordBits != lastChord || low != lastLow || high != lastHigh)
     {
         lastChord = chordBits;
@@ -767,7 +1217,8 @@ void PosyEditor::paint (juce::Graphics& g)
 
     // Panels
     const std::pair<juce::Rectangle<int>, const char*> panels[] = {
-        { chordPanel, "NOW PLAYING" }, { padPanel, "CHORD" }, { playPanel, "PLAY" }, { knobPanel, nullptr } };
+        { chordPanel, "NOW PLAYING" }, { padPanel, "CHORD" }, { playPanel, "PLAY" }, { knobPanel, nullptr },
+        { keyPanel, "KEY" }, { progressionPanel, "CHORDS IN KEY" } };
 
     for (const auto& [area, title] : panels)
     {
@@ -781,6 +1232,39 @@ void PosyEditor::paint (juce::Graphics& g)
             g.setColour (colours::muted);
             g.setFont (font (11.0f, true));
             g.drawText (title, area.reduced (14, 10).removeFromTop (16), juce::Justification::centredLeft);
+        }
+    }
+
+    // The key's name, and the chords of the chosen progression with the one playing lit.
+    g.setColour (colours::text);
+    g.setFont (font (12.0f));
+    g.drawText (keyText, keyPanel.reduced (14, 10).removeFromTop (16), juce::Justification::centredRight);
+
+    if (stepNames.isEmpty())
+    {
+        g.setColour (colours::muted);
+        g.setFont (font (12.0f));
+        g.drawFittedText ("Pick a progression to hear it in this key,\none chord to a bar.", stepsArea.withHeight (60),
+                          juce::Justification::centred, 2);
+    }
+    else
+    {
+        const int count = stepNames.size();
+        const int perRow = count <= 6 ? count : (count + 1) / 2;
+        const float gap = 4.0f;
+        const float width = ((float) stepsArea.getWidth() - (float) (perRow - 1) * gap) / (float) perRow;
+
+        for (int i = 0; i < count; ++i)
+        {
+            const juce::Rectangle<float> cell ((float) stepsArea.getX() + (float) (i % perRow) * (width + gap),
+                                               (float) stepsArea.getY() + (float) (i / perRow) * 34.0f, width, 30.0f);
+            const bool current = lastPlaying && i == lastStep;
+
+            g.setColour (current ? colours::gold : colours::pad.interpolatedWith (colours::teal, 0.38f));
+            g.fillRoundedRectangle (cell, 7.0f);
+            g.setColour (current ? colours::background : colours::text);
+            g.setFont (font (12.5f, true));
+            g.drawText (stepNames[i], cell, juce::Justification::centred, false);
         }
     }
 
@@ -840,6 +1324,29 @@ void PosyEditor::resized()
         row.removeFromLeft (6);
         deleteButton.setBounds (row.removeFromLeft (64));
         statusArea = row.withTrimmedLeft (16);
+    }
+
+    // The key column down the right-hand side
+    {
+        auto column = area.removeFromRight (keyColumnWidth);
+        area.removeFromRight (12);
+
+        keyPanel = column.removeFromTop (280);
+        column.removeFromTop (12);
+        progressionPanel = column.removeFromTop (204);
+
+        const int diameter = CircleOfFifths::diameter;
+        circle.setBounds (juce::Rectangle<int> (diameter, diameter).withCentre ({ keyPanel.getCentreX(), keyPanel.getY() + 36 + diameter / 2 }));
+
+        auto inner = progressionPanel.reduced (14, 0).withTrimmedTop (34).withTrimmedBottom (12);
+        keyChords.setBounds (inner.removeFromTop (42));
+        inner.removeFromTop (10);
+        auto row = inner.removeFromTop (28);
+        playButton.setBounds (row.removeFromRight (34));
+        row.removeFromRight (6);
+        progressionBox.setBounds (row);
+        inner.removeFromTop (8);
+        stepsArea = inner;
     }
 
     auto mainRow = area.removeFromTop (236);

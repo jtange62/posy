@@ -27,6 +27,26 @@ There is also a Rust version of the standalone app, with presets, in [posy-rs](p
 
 The chord notes are also sent out as MIDI, so Posy can drive another instrument.
 
+## Key, circle of fifths and progressions
+
+The column on the right is about the key you are playing in.
+
+- **Circle of fifths.** Click a chord on the outer ring to pick a major key, or on the
+  middle ring for a minor key. This also turns Key lock on, so every key plays the
+  chord that belongs to the key. The other scales are still chosen in the header.
+- **What lights up.** The key's home chord is coral, the other chords that fit the key
+  are teal, and the chord sounding right now is gold. The inner ring holds the
+  diminished chords and names only the one in the key.
+- **Chords in key.** The seven chords of the key with their Roman numerals. Hold a
+  button to hear that chord.
+- **Progressions.** Pick one from the list to see it in the current key; its chords
+  turn a brighter teal on the circle and get an outline among the chord buttons. The
+  play button loops it, one chord to a bar, at the tempo; the bar being played is lit.
+  Major and minor keys each have their own list. The chords go through the same chord
+  engine as the keys, so the pads (m7, 9 ...), Strum and Arp all apply to them.
+- **Keyboard dots.** With Key lock on, a dot marks each key that belongs to the key,
+  coral for the home note.
+
 ## Presets
 
 The preset bar under the header works the same in the plugin and the Rust app.

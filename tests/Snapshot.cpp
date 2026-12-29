@@ -92,8 +92,119 @@ int main (int argc, char* argv[])
     pump (150);
     ok = save (*editor, folder.getChildFile ("posy-strum.png")) && ok;
 
-    // 5. Presets, using a scratch folder in place of Documents / Posy / Presets.
+    // 5. The key section: circle of fifths, the chords of the key, and progressions.
     auto* posyEditor = dynamic_cast<PosyEditor*> (editor.get());
+    {
+        const auto chordNow = [&]
+        {
+            const auto bits = processor.performer.displayChord.load();
+            return (bits & 0x80000000u) != 0 ? juce::String (posy::chordName ((int) ((bits >> 24) & 0xfu), bits & 0xffffffu)) : juce::String();
+        };
+        const auto run = [&] (int blocks)
+        {
+            for (int i = 0; i < blocks; ++i)
+            {
+                midi.clear();
+                processor.processBlock (buffer, midi);
+            }
+        };
+        const auto value = [&] (const char* id) { return processor.apvts.getRawParameterValue (id)->load(); };
+
+        // Start clean: default settings, no keys held.
+        processor.applyPreset (posy::factoryPresets().front(), false);
+        midi.clear();
+        for (int note : { 38, 45, 48, 69 })
+            midi.addEvent (juce::MidiMessage::noteOff (1, note), 0);
+        processor.processBlock (buffer, midi);
+        pump (60);
+        check (chordNow().isEmpty(), "Nothing is playing to begin with");
+
+        auto& circle = *dynamic_cast<CircleOfFifths*> (editor->findChildWithID ("circle"));
+        auto& keyChords = *dynamic_cast<KeyChordStrip*> (editor->findChildWithID ("keyChords"));
+        auto& progressionList = *dynamic_cast<juce::ComboBox*> (editor->findChildWithID ("progressionList"));
+        auto& play = button (*editor, "progressionPlay");
+
+        // Where the chords are on the circle (it is 232 across).
+        const auto at = [&] (float x, float y) { return circle.placeAt ({ x, y }); };
+        check (at (116.0f, 16.0f) == posy::CirclePlace { posy::Ring::Major, 0 }, "The top of the outer ring is C");
+        check (at (216.0f, 116.0f) == posy::CirclePlace { posy::Ring::Major, 3 }, "Three o'clock on the outer ring is A");
+        check (at (149.0f, 58.8f) == posy::CirclePlace { posy::Ring::Minor, 1 }, "One o'clock on the middle ring is Em");
+        check (! at (116.0f, 116.0f).has_value(), "The centre is not a chord");
+
+        // Picking a key on the circle sets the key and turns key lock on.
+        check (value (ids::keyLock) < 0.5f, "Key lock starts off");
+        circle.onKeyChosen (7, false);
+        check (juce::roundToInt (value (ids::keyRoot)) == 7 && juce::roundToInt (value (ids::scale)) == 0 && value (ids::keyLock) > 0.5f,
+               "Picking G on the circle sets G major and turns key lock on");
+        circle.onKeyChosen (4, true);
+        check (juce::roundToInt (value (ids::keyRoot)) == 4 && juce::roundToInt (value (ids::scale)) == 1, "Picking Em sets E minor");
+        circle.onKeyChosen (7, false);
+        pump (60);
+
+        // Holding one of the key's chord buttons plays that chord.
+        const auto inG = posy::chordsInKey (7, posy::Scale::Major);
+        keyChords.onKey (inG[5].note, true);
+        run (2);
+        check (chordNow() == "Em", "The vi button in G plays Em, got " + chordNow());
+        keyChords.onKey (inG[5].note, false);
+        run (2);
+        check (chordNow().isEmpty(), "Letting go of the button stops the chord");
+
+        // A progression plays its chords one bar at a time (a bar is 96000 samples here).
+        check (! play.isEnabled(), "Play is off until a progression is chosen");
+        check (progressionList.getNumItems() == 10, "Major keys list nine progressions and 'No progression'");
+        progressionList.setSelectedId (posy::progressionIndex ("pop") + 2, juce::sendNotificationSync);
+        pump (60);
+        check (processor.progression() == posy::progressionIndex ("pop") && play.isEnabled(), "Choosing a progression enables Play");
+        play.onClick();
+        check (processor.isProgressionPlaying(), "Play starts the progression");
+
+        juce::StringArray heard;
+        juce::Array<int> steps;
+        run (47);
+        for (int bar = 0; bar < 5; ++bar)
+        {
+            heard.add (chordNow());
+            steps.add (processor.progressionStep());
+
+            if (bar == 2)
+            {
+                pump (80);
+                ok = save (*editor, folder.getChildFile ("posy-key.png")) && ok;
+            }
+
+            run (188);
+        }
+        check (heard.joinIntoString (" ") == "G D Em C G", "Pop in G plays G D Em C and loops, got " + heard.joinIntoString (" "));
+        check (steps == juce::Array<int> ({ 0, 1, 2, 3, 0 }), "The bar being played is reported");
+
+        // Changing key while it plays moves the chords with it.
+        circle.onKeyChosen (0, false);
+        run (2);
+        check (juce::StringArray ({ "C", "G", "Am", "F" }).contains (chordNow()), "A key change moves the progression, got " + chordNow());
+
+        play.onClick();
+        run (2);
+        check (! processor.isProgressionPlaying() && chordNow().isEmpty() && processor.progressionStep() == -1, "Stop stops it");
+
+        // The chosen progression is part of the saved state.
+        {
+            juce::MemoryBlock state;
+            processor.getStateInformation (state);
+            processor.setProgression (-1);
+            processor.setStateInformation (state.getData(), (int) state.getSize());
+            check (processor.progression() == posy::progressionIndex ("pop"), "The chosen progression survives a state save and reload");
+        }
+
+        // Minor keys have their own progressions, so the choice is cleared.
+        circle.onKeyChosen (9, true);
+        pump (80);
+        check (processor.progression() == -1, "Moving to a minor key clears a major-key progression");
+        check (progressionList.getNumItems() == 9, "Minor keys list eight progressions and 'No progression'");
+        ok = save (*editor, folder.getChildFile ("posy-key-minor.png")) && ok;
+    }
+
+    // 6. Presets, using a scratch folder in place of Documents / Posy / Presets.
     auto& presetList = *dynamic_cast<juce::ComboBox*> (editor->findChildWithID ("presetList"));
     const auto scratch = folder.getChildFile ("preset-test");
     scratch.deleteRecursively();

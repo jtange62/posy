@@ -33,6 +33,7 @@ juce_add_binary_data(PosyData SOURCES presets/factory.json)
 
 target_sources(Posy PRIVATE
     Source/ChordEngine.cpp
+    Source/KeyTools.cpp
     Source/Performer.cpp
     Source/Presets.cpp
     Source/PluginProcessor.cpp
@@ -60,6 +61,7 @@ juce_add_console_app(PosyTests PRODUCT_NAME "PosyTests")
 target_sources(PosyTests PRIVATE
     tests/PosyTests.cpp
     Source/ChordEngine.cpp
+    Source/KeyTools.cpp
     Source/Performer.cpp
     Source/Presets.cpp)
 
@@ -82,6 +84,7 @@ juce_add_console_app(PosySnapshot PRODUCT_NAME "PosySnapshot")
 target_sources(PosySnapshot PRIVATE
     tests/Snapshot.cpp
     Source/ChordEngine.cpp
+    Source/KeyTools.cpp
     Source/Performer.cpp
     Source/Presets.cpp
     Source/PluginProcessor.cpp

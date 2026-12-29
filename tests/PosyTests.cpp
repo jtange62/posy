@@ -2,6 +2,7 @@
 // pass the path to Posy.vst3 to also load the plugin the way a host would.
 
 #include "../Source/ChordEngine.h"
+#include "../Source/KeyTools.h"
 #include "../Source/Performer.h"
 #include "../Source/Presets.h"
 
@@ -21,6 +22,154 @@ int failures = 0;
 int checks = 0;
 
 void check (bool condition, const std::string& what);
+
+void testKey()
+{
+    using namespace posy;
+    const std::string deg = "\xC2\xB0";  // the degree sign, as UTF-8
+
+    const auto names = [] (int keyRoot, Scale scale)
+    {
+        std::string all;
+        for (const auto& chord : chordsInKey (keyRoot, scale))
+            all += chord.name() + " ";
+        return all;
+    };
+    const auto numerals = [] (Scale scale)
+    {
+        std::string all;
+        for (const auto& chord : chordsInKey (0, scale))
+            all += chord.numeral() + " ";
+        return all;
+    };
+
+    // The chords that fit a key.
+    check (names (0, Scale::Major) == "C Dm Em F G Am B" + deg + " ", "C major: " + names (0, Scale::Major));
+    check (numerals (Scale::Major) == "I ii iii IV V vi vii" + deg + " ", "Major numerals: " + numerals (Scale::Major));
+    check (names (9, Scale::Minor) == "Am B" + deg + " C Dm Em F G ", "A minor: " + names (9, Scale::Minor));
+    check (numerals (Scale::Minor) == "i ii" + deg + " III iv v VI VII ", "Minor numerals: " + numerals (Scale::Minor));
+    check (names (9, Scale::HarmonicMinor) == "Am B" + deg + " C+ Dm E F Ab" + deg + " ", "A harmonic minor: " + names (9, Scale::HarmonicMinor));
+    check (names (2, Scale::Dorian) == "Dm Em F G Am B" + deg + " C ", "D dorian: " + names (2, Scale::Dorian));
+    check (names (7, Scale::Major) == "G Am Bm C D Em F#" + deg + " ", "G major: " + names (7, Scale::Major));
+    check (! isMinorScale (Scale::Major) && ! isMinorScale (Scale::Mixolydian) && ! isMinorScale (Scale::Lydian), "Major-type scales");
+    check (isMinorScale (Scale::Minor) && isMinorScale (Scale::Dorian) && isMinorScale (Scale::Phrygian) && isMinorScale (Scale::HarmonicMinor), "Minor-type scales");
+
+    bool keysClear = true, keysMatch = true;
+    for (int scale = 0; scale < 7; ++scale)
+        for (int keyRoot = 0; keyRoot < 12; ++keyRoot)
+            for (const auto& chord : chordsInKey (keyRoot, (Scale) scale))
+            {
+                keysClear = keysClear && chord.note >= 54 && chord.note <= 76;
+                keysMatch = keysMatch && chord.note % 12 == chord.root;
+            }
+    check (keysClear, "The keys for a key's chords stay clear of the keyswitches");
+    check (keysMatch, "Each chord's key is its root");
+
+    // The circle of fifths.
+    const auto ring = [] (Ring r, Triad triad)
+    {
+        std::string all;
+        for (int i = 0; i < 12; ++i)
+            all += triadName (circleRoot (r, i), triad) + " ";
+        return all;
+    };
+    check (ring (Ring::Major, Triad::Major) == "C G D A E B F# C# Ab Eb Bb F ", "Outer ring: " + ring (Ring::Major, Triad::Major));
+    check (ring (Ring::Minor, Triad::Minor) == "Am Em Bm F#m C#m Abm Ebm Bbm Fm Cm Gm Dm ", "Minor ring: " + ring (Ring::Minor, Triad::Minor));
+    check (triadName (circleRoot (Ring::Dim, 1), Triad::Dim) == "B" + deg, "B diminished sits under G");
+
+    bool roundTrip = true;
+    const std::pair<Ring, Triad> rings[] = { { Ring::Major, Triad::Major }, { Ring::Minor, Triad::Minor }, { Ring::Dim, Triad::Dim } };
+    for (const auto& [r, triad] : rings)
+        for (int position = 0; position < 12; ++position)
+            roundTrip = roundTrip && circlePlace (circleRoot (r, position), triad) == CirclePlace { r, position };
+    check (roundTrip, "Every place on the circle maps back to itself");
+    check (! circlePlace (0, Triad::Aug).has_value(), "Augmented chords have no place on the circle");
+
+    std::string places;
+    for (const auto& chord : chordsInKey (0, Scale::Major))
+        if (const auto place = circlePlace (chord.root, chord.triad))
+            places += std::to_string ((int) place->ring) + ":" + std::to_string (place->position) + " ";
+    check (places == "0:0 1:11 1:1 0:11 0:1 1:0 2:1 ", "C major's chords sit together on the circle: " + places);
+
+    check (triadFromIntervals (0b10010001u) == Triad::Major && triadFromIntervals (0b10001001u | 1u << 10 | 1u << 14) == Triad::Minor
+               && triadFromIntervals (0b01001001u) == Triad::Dim && ! triadFromIntervals (0b10100001u).has_value(),
+           "Triads are read from a chord's intervals; sus chords have none");
+
+    // Progressions.
+    const auto& all = progressions();
+    check (all.size() == 17, "Seventeen progressions, got " + std::to_string (all.size()));
+    bool wellFormed = true;
+    std::set<std::string> ids;
+    for (size_t i = 0; i < all.size(); ++i)
+    {
+        ids.insert (all[i].id);
+        wellFormed = wellFormed && all[i].numDegrees > 0 && all[i].numDegrees <= Progression::maxSteps && progressionIndex (all[i].id) == (int) i;
+        for (int d = 0; d < all[i].numDegrees; ++d)
+            wellFormed = wellFormed && all[i].degrees[d] >= 0 && all[i].degrees[d] < 7;
+    }
+    check (wellFormed && ids.size() == all.size(), "Progressions are well formed, with different ids");
+    check (progressionIndex ("no such thing") == -1, "An unknown progression id gives -1");
+
+    const auto chordNames = [&] (const char* id, int keyRoot, Scale scale)
+    {
+        std::string text;
+        for (const auto& chord : progressionChords (all[(size_t) progressionIndex (id)], keyRoot, scale))
+            text += chord.name() + " ";
+        return text;
+    };
+    check (chordNames ("pop", 0, Scale::Major) == "C G Am F ", "Pop in C: " + chordNames ("pop", 0, Scale::Major));
+    check (chordNames ("epic", 9, Scale::Minor) == "Am F C G ", "Epic in A minor: " + chordNames ("epic", 9, Scale::Minor));
+    check (progressionLabel (all[(size_t) progressionIndex ("pop")], Scale::Major) == "Pop   I \xE2\x80\x93 V \xE2\x80\x93 vi \xE2\x80\x93 IV",
+           "Pop is labelled with its numerals");
+    check (progressionLabel (all[(size_t) progressionIndex ("blues")], Scale::Major) == "12-bar blues", "Long progressions show their name alone");
+
+    // The player presses one key per bar.
+    {
+        ProgressionPlayer player;
+        ProgressionPlayer::Event events[ProgressionPlayer::maxEvents];
+        const int inC[] = { 60, 67, 69, 65 };
+        const int inG[] = { 55, 62, 64, 60 };
+        const int block = 480, bar = 96000;
+        std::string downs;
+        int ups = 0;
+
+        for (int index = 0; index < 9 * bar / block; ++index)
+        {
+            const int count = player.process (inC, 4, block, 48000.0, 120.0, events);
+            for (int i = 0; i < count; ++i)
+            {
+                if (events[i].down)
+                    downs += std::to_string (index * block + events[i].time) + ":" + std::to_string (events[i].note) + " ";
+                else
+                    ++ups;
+            }
+        }
+
+        check (downs == "0:60 96000:67 192000:69 288000:65 384000:60 480000:67 576000:69 672000:65 768000:60 ", "One key per bar, in order, looping: " + downs);
+        check (ups == 8 && player.step() == 0, "Each key is let go as the next is pressed");
+
+        for (int i = 0; i < 100; ++i)
+            player.process (inC, 4, block, 48000.0, 120.0, events);
+        check (player.step() == 1, "Half a bar on, the second bar is playing");
+
+        int count = player.process (inG, 4, block, 48000.0, 120.0, events);
+        check (count == 2 && ! events[0].down && events[0].note == 67 && events[1].down && events[1].note == 62 && player.step() == 1,
+               "A key change moves the held chord at once and keeps the place");
+
+        count = player.process (nullptr, 0, block, 48000.0, 120.0, events);
+        check (count == 1 && ! events[0].down && events[0].note == 62 && player.step() == -1, "Stopping lets go");
+        check (player.process (nullptr, 0, block, 48000.0, 120.0, events) == 0, "Nothing more happens once stopped");
+
+        // Repeated chords are struck again each bar.
+        ProgressionPlayer blues;
+        const int same[] = { 60, 60, 60 };
+        count = blues.process (same, 3, 1000, 1000.0, 600.0, events);
+        std::string pattern;
+        for (int i = 0; i < count; ++i)
+            pattern += std::to_string (events[i].time) + (events[i].down ? "d " : "u ");
+        check (pattern == "0d 400u 400d 800u 800d ", "A repeated chord is struck again: " + pattern);
+    }
+}
 
 void testPresets()
 {
@@ -697,6 +846,7 @@ int main (int argc, char* argv[])
     testChordEngine();
     testPerformer();
     testPresets();
+    testKey();
 
     if (argc > 1)
         testPlugin (juce::String (argv[1]));

@@ -99,6 +99,14 @@ namespace
     };
 }
 
+std::array<int, 7> scaleIntervals (Scale scale)
+{
+    std::array<int, 7> steps {};
+    for (size_t i = 0; i < steps.size(); ++i)
+        steps[i] = scaleSteps[(int) scale][i];
+    return steps;
+}
+
 Chord buildChord (const ChordSpec& spec)
 {
     Chord chord;

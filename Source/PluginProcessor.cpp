@@ -18,6 +18,25 @@ PosyProcessor::PosyProcessor()
 
     synth.addSound (new posy::PosySound());
     setLoadedPreset ("Init", false);
+    posy::progressions();  // built here so the audio thread never has to
+}
+
+//==============================================================================
+void PosyProcessor::setProgression (int index)
+{
+    const auto& all = posy::progressions();
+    index = index >= 0 && index < (int) all.size() ? index : -1;
+
+    chosenProgression.store (index);
+    apvts.state.setProperty ("progression", index >= 0 ? juce::String (all[(size_t) index].id) : juce::String(), nullptr);
+
+    if (index < 0)
+        progressionPlaying.store (false);
+}
+
+void PosyProcessor::setProgressionPlaying (bool shouldPlay)
+{
+    progressionPlaying.store (shouldPlay && chosenProgression.load() >= 0);
 }
 
 //==============================================================================
@@ -262,14 +281,39 @@ void PosyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
     const int numSamples = buffer.getNumSamples();
     buffer.clear();
 
-    // Merge in keys clicked on the on-screen keyboard.
-    keyboardState.processNextMidiBuffer (midi, 0, numSamples, true);
-
     double bpm = 120.0;
     if (auto* hostPlayHead = getPlayHead())
         if (const auto position = hostPlayHead->getPosition())
             if (const auto hostBpm = position->getBpm())
                 bpm = juce::jlimit (20.0, 400.0, *hostBpm);
+
+    // A playing progression presses one key of the current key per bar.
+    {
+        int notes[posy::Progression::maxSteps];
+        int numNotes = 0;
+        const int chosen = chosenProgression.load (std::memory_order_relaxed);
+        const auto& all = posy::progressions();
+
+        if (progressionPlaying.load (std::memory_order_relaxed) && chosen >= 0 && chosen < (int) all.size())
+        {
+            const auto chords = posy::chordsInKey (juce::roundToInt (param (ids::keyRoot)), (posy::Scale) juce::roundToInt (param (ids::scale)));
+            for (int i = 0; i < all[(size_t) chosen].numDegrees; ++i)
+                notes[numNotes++] = chords[(size_t) (all[(size_t) chosen].degrees[i] % 7)].note;
+        }
+
+        posy::ProgressionPlayer::Event events[posy::ProgressionPlayer::maxEvents];
+        const int numEvents = progressionPlayer.process (notes, numNotes, numSamples, getSampleRate(), bpm, events);
+
+        for (int i = 0; i < numEvents; ++i)
+            midi.addEvent (events[i].down ? juce::MidiMessage::noteOn (1, events[i].note, (juce::uint8) 96)
+                                          : juce::MidiMessage::noteOff (1, events[i].note),
+                           juce::jlimit (0, juce::jmax (0, numSamples - 1), events[i].time));
+
+        playingStep.store (progressionPlayer.step(), std::memory_order_relaxed);
+    }
+
+    // Merge in keys clicked on the on-screen keyboard.
+    keyboardState.processNextMidiBuffer (midi, 0, numSamples, true);
 
     // Keys in, chord notes out.
     chordMidi.clear();
@@ -333,7 +377,10 @@ void PosyProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
     if (const auto xml = getXmlFromBinary (data, sizeInBytes))
         if (xml->hasTagName (apvts.state.getType()))
+        {
             apvts.replaceState (juce::ValueTree::fromXml (*xml));
+            setProgression (posy::progressionIndex (apvts.state.getProperty ("progression").toString().toStdString()));
+        }
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
