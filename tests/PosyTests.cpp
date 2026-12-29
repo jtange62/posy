@@ -23,6 +23,10 @@ int checks = 0;
 
 void check (bool condition, const std::string& what);
 
+// The size and FNV-1a hash of the MIDI file for "Pop" in C major with default settings.
+constexpr size_t CLIP_SIZE = 184;
+constexpr uint32_t CLIP_HASH = 4154231313u;
+
 void testKey()
 {
     using namespace posy;
@@ -97,13 +101,14 @@ void testKey()
 
     // Progressions.
     const auto& all = progressions();
-    check (all.size() == 17, "Seventeen progressions, got " + std::to_string (all.size()));
+    check (all.size() == 39, "Thirty-nine progressions, got " + std::to_string (all.size()));
     bool wellFormed = true;
     std::set<std::string> ids;
     for (size_t i = 0; i < all.size(); ++i)
     {
         ids.insert (all[i].id);
         wellFormed = wellFormed && all[i].numDegrees > 0 && all[i].numDegrees <= Progression::maxSteps && progressionIndex (all[i].id) == (int) i;
+        wellFormed = wellFormed && (std::string (all[i].colours).empty() || (int) std::string (all[i].colours).size() == all[i].numDegrees);
         for (int d = 0; d < all[i].numDegrees; ++d)
             wellFormed = wellFormed && all[i].degrees[d] >= 0 && all[i].degrees[d] < 7;
     }
@@ -123,12 +128,163 @@ void testKey()
            "Pop is labelled with its numerals");
     check (progressionLabel (all[(size_t) progressionIndex ("blues")], Scale::Major) == "12-bar blues", "Long progressions show their name alone");
 
+    // Genres, and the sevenths and ninths some progressions add.
+    {
+        const auto& genres = progressionGenres();
+        std::string listed;
+        for (const char* genre : genres)
+            listed += std::string (genre) + ", ";
+        check (listed == "Classic, Hip hop, Trap, House, R&B, Lo-fi, ", "The genres: " + listed);
+
+        bool known = true;
+        for (const auto& p : all)
+            known = known && std::find_if (genres.begin(), genres.end(), [&] (const char* g) { return std::string (g) == p.genre; }) != genres.end();
+        check (known, "Every progression belongs to a listed genre");
+
+        const auto count = [&] (const char* genre, bool minor)
+        {
+            return (int) std::count_if (all.begin(), all.end(), [&] (const Progression& p) { return std::string (p.genre) == genre && p.minor == minor; });
+        };
+        check (count ("Hip hop", false) + count ("Hip hop", true) == 5 && count ("Trap", true) == 5 && count ("House", false) + count ("House", true) == 5,
+               "Five progressions each for hip hop, trap and house");
+        check (count ("Classic", false) == 9 && count ("Classic", true) == 8 && count ("Trap", false) == 0, "The first seventeen are the classics; trap is for minor keys");
+
+        check (chordNames ("hiphop-soul", 0, Scale::Major) == "Fmaj7 Em7 Dm7 Cmaj7 ", "Soul sample in C: " + chordNames ("hiphop-soul", 0, Scale::Major));
+        check (chordNames ("house-deep", 9, Scale::Minor) == "Am9 Dm9 Fmaj7 Em7 ", "Deep in A minor: " + chordNames ("house-deep", 9, Scale::Minor));
+        check (chordNames ("rnb-neo", 0, Scale::Major) == "Dm9 G7 Cmaj9 Fmaj7 ", "Neo soul in C: " + chordNames ("rnb-neo", 0, Scale::Major));
+        check (chordNames ("rnb-velvet", 9, Scale::Minor) == "Dm7 G7 Cmaj7 Fmaj7 ", "Velvet in A minor: " + chordNames ("rnb-velvet", 9, Scale::Minor));
+        check (chordNames ("trap-step", 4, Scale::Phrygian) == "Em F ", "Half step in E phrygian: " + chordNames ("trap-step", 4, Scale::Phrygian));
+        check (chordNames ("trap-sad", 9, Scale::Minor) == "F G Am Am ", "Sad in A minor: " + chordNames ("trap-sad", 9, Scale::Minor));
+        check (progressionLabel (all[(size_t) progressionIndex ("hiphop-boombap")], Scale::Minor) == "Boom bap   i \xE2\x80\x93 iv", "Labels keep to plain numerals");
+
+        ProgressionStep steps[Progression::maxSteps];
+        const int numSteps = progressionSteps (all[(size_t) progressionIndex ("rnb-neo")], 0, Scale::Major, steps);
+        check (numSteps == 4 && steps[0].note == 62 && steps[1].note == 67 && steps[2].note == 60 && steps[3].note == 65, "Neo soul presses D, G, C, F");
+        check (steps[0].extensions == (extMin7 | ext9) && steps[1].extensions == extMin7 && steps[2].extensions == (extMin7 | ext9) && steps[3].extensions == extMin7,
+               "and asks for ninths and sevenths");
+        check (progressionSteps (all[0], 0, Scale::Major, steps) == 4 && steps[0].extensions == 0, "The classics stay triads");
+    }
+
+    // The MIDI clip of a progression.
+    {
+        const auto pitchClasses = [] (const std::vector<ClipNote>& notes, double start)
+        {
+            std::set<int> classes;
+            for (const auto& n : notes)
+                if (n.start == start)
+                    classes.insert (n.note % 12);
+            return classes;
+        };
+
+        ChordSpec settings;      // C major, voice-led, close, with a bass note
+        const auto pop = progressionClip (all[(size_t) progressionIndex ("pop")], settings);
+        check (pop.size() == 16, "Pop is four chords of three notes and a bass note, got " + std::to_string (pop.size()));
+        check (pitchClasses (pop, 0.0) == std::set<int> ({ 0, 4, 7 }) && pitchClasses (pop, 4.0) == std::set<int> ({ 7, 11, 2 })
+                   && pitchClasses (pop, 8.0) == std::set<int> ({ 9, 0, 4 }) && pitchClasses (pop, 12.0) == std::set<int> ({ 5, 9, 0 }),
+               "The clip holds C, G, Am and F, a bar each");
+        check (std::all_of (pop.begin(), pop.end(), [] (const ClipNote& n) { return n.length == 4.0 && n.velocity == 96; }), "Every note lasts its bar");
+
+        settings.keyRoot = 9;
+        settings.scale = Scale::Minor;
+        settings.bass = false;
+        settings.spread = Spread::Open;
+        const auto deep = progressionClip (all[(size_t) progressionIndex ("house-deep")], settings);
+        check (deep.size() == 5 + 5 + 4 + 4, "Deep in A minor is two ninths and two sevenths, got " + std::to_string (deep.size()));
+        check (pitchClasses (deep, 0.0) == std::set<int> ({ 9, 0, 4, 7, 11 }) && pitchClasses (deep, 8.0) == std::set<int> ({ 5, 9, 0, 4 }), "Am9 then, in bar three, Fmaj7");
+
+        {
+            ChordSpec expected = settings;
+            expected.root = 69;
+            expected.keyLock = true;
+            expected.extensions = extMin7 | ext9;
+            const auto chord = buildChord (expected);
+            bool same = true;
+            for (int i = 0; i < chord.numNotes; ++i)
+                same = same && deep[(size_t) i].note == chord.notes[(size_t) i];
+            check (same, "The clip is voiced the way the chord engine voices it");
+        }
+
+        settings.extensions = ext6;
+        check (progressionClip (all[(size_t) progressionIndex ("pop")], settings).size() == 16, "Pads that are on are part of the clip");
+        check (progressionClipName (all[(size_t) progressionIndex ("pop")], 7, Scale::Major) == "Pop in G major"
+                   && progressionClipName (all[(size_t) progressionIndex ("trap-step")], 4, Scale::Phrygian) == "Half step in E phrygian", "Clips are named after the progression and key");
+
+        // The file itself, read back with JUCE's own MIDI file reader.
+        const auto bytes = midiFileBytes (pop, "Pop in C major");
+        juce::MemoryInputStream stream (bytes.data(), bytes.size(), false);
+        juce::MidiFile file;
+        const bool readable = file.readFrom (stream);
+        check (readable && file.getNumTracks() == 1 && file.getTimeFormat() == 480, "The MIDI file is one track at 480 ticks to the beat");
+
+        if (readable && file.getNumTracks() == 1)
+        {
+            const auto& track = *file.getTrack (0);
+            std::string ons;
+            int numOns = 0, numOffs = 0;
+            bool lengthsRight = true, offsFirst = true;
+            juce::String trackName;
+            double lastOffAtBarLine = -1.0;
+
+            for (int i = 0; i < track.getNumEvents(); ++i)
+            {
+                const auto& m = track.getEventPointer (i)->message;
+
+                if (m.isTrackNameEvent())
+                    trackName = m.getTextFromTextMetaEvent();
+
+                if (m.isNoteOn())
+                {
+                    ++numOns;
+                    if (m.getTimeStamp() == 1920.0)
+                        ons += std::to_string (m.getNoteNumber()) + " ";
+                    offsFirst = offsFirst && lastOffAtBarLine != m.getTimeStamp() - 1.0;
+                }
+                else if (m.isNoteOff())
+                {
+                    ++numOffs;
+                    lengthsRight = lengthsRight && std::fmod (m.getTimeStamp(), 1920.0) == 0.0 && m.getTimeStamp() > 0.0;
+                }
+            }
+
+            check (numOns == 16 && numOffs == 16 && lengthsRight, "Sixteen notes, each ending on a bar line");
+            check (ons == "43 55 59 62 ", "Bar two is G with its bass note: " + ons);
+            check (trackName == "Pop in C major", "The track carries the clip's name");
+            check (file.getLastTimestamp() == 7680.0, "The file is four bars long, got " + std::to_string (file.getLastTimestamp()));
+
+            // Where a chord repeats, each note ends before it starts again.
+            const auto blues = midiFileBytes (progressionClip (all[(size_t) progressionIndex ("blues")], ChordSpec {}), "Blues");
+            juce::MemoryInputStream bluesStream (blues.data(), blues.size(), false);
+            juce::MidiFile bluesFile;
+            bool ordered = bluesFile.readFrom (bluesStream) && bluesFile.getNumTracks() == 1;
+            if (ordered)
+            {
+                std::set<int> sounding;
+                const auto& bluesTrack = *bluesFile.getTrack (0);
+                for (int i = 0; i < bluesTrack.getNumEvents(); ++i)
+                {
+                    const auto& m = bluesTrack.getEventPointer (i)->message;
+                    if (m.isNoteOn())        ordered = ordered && sounding.insert (m.getNoteNumber()).second;
+                    else if (m.isNoteOff())  ordered = ordered && sounding.erase (m.getNoteNumber()) == 1;
+                }
+                ordered = ordered && sounding.empty() && bluesFile.getLastTimestamp() == 12.0 * 1920.0;
+            }
+            check (ordered, "A repeated chord's notes end before they start again, over twelve bars");
+            juce::ignoreUnused (offsFirst);
+        }
+
+        // The same bytes as the Rust app writes (posy-rs/src/key.rs has the same number).
+        uint32_t hash = 2166136261u;
+        for (const auto b : bytes)
+            hash = (hash ^ b) * 16777619u;
+        check (bytes.size() == CLIP_SIZE && hash == CLIP_HASH, "The MIDI file matches the Rust app's: " + std::to_string (bytes.size()) + " bytes, hash " + std::to_string (hash));
+    }
+
     // The player presses one key per bar.
     {
         ProgressionPlayer player;
         ProgressionPlayer::Event events[ProgressionPlayer::maxEvents];
-        const int inC[] = { 60, 67, 69, 65 };
-        const int inG[] = { 55, 62, 64, 60 };
+        const ProgressionStep inC[] = { { 60, 0 }, { 67, 0 }, { 69, 0 }, { 65, 0 } };
+        const ProgressionStep inG[] = { { 55, 0 }, { 62, 0 }, { 64, 0 }, { 60, 0 } };
         const int block = 480, bar = 96000;
         std::string downs;
         int ups = 0;
@@ -162,12 +318,24 @@ void testKey()
 
         // Repeated chords are struck again each bar.
         ProgressionPlayer blues;
-        const int same[] = { 60, 60, 60 };
+        const ProgressionStep same[] = { { 60, 0 }, { 60, 0 }, { 60, 0 } };
         count = blues.process (same, 3, 1000, 1000.0, 600.0, events);
         std::string pattern;
         for (int i = 0; i < count; ++i)
             pattern += std::to_string (events[i].time) + (events[i].down ? "d " : "u ");
         check (pattern == "0d 400u 400d 800u 800d ", "A repeated chord is struck again: " + pattern);
+
+        // What a bar adds to its chord travels with the key press.
+        ProgressionPlayer coloured;
+        const ProgressionStep sevenths[] = { { 62, extMin7 }, { 67, extMin7 | ext9 } };
+        count = coloured.process (sevenths, 2, 1000, 1000.0, 600.0, events);
+        check (count == 5 && events[0].down && events[0].extensions == extMin7 && events[2].down && events[2].time == 400
+                   && events[2].extensions == (extMin7 | ext9) && events[1].extensions == 0, "Key presses carry their sevenths and ninths");
+
+        const ProgressionStep plain[] = { { 62, 0 }, { 67, 0 } };
+        count = coloured.process (plain, 2, 10, 1000.0, 600.0, events);
+        check (count == 2 && ! events[0].down && events[1].down && events[1].note == 62 && events[1].extensions == 0,
+               "A change of colour alone strikes the chord again");
     }
 }
 
@@ -491,6 +659,30 @@ struct Harness
 void testPerformer()
 {
     std::cout << "Key handling\n";
+
+    {
+        // A playing progression adds to the chords from a point in the block on.
+        Harness h;
+        h.settings.spec.keyLock = true;
+        h.settings.spec.bass = false;
+        const Performer::ExtensionChange toSeventh[] = { { 100, extMin7 } };
+        juce::MidiBuffer in, out;
+        in.addEvent (juce::MidiMessage::noteOn (1, 62, (juce::uint8) 96), 100);
+        h.performer.process (in, out, 512, 48000.0, 120.0, h.settings, toSeventh, 1);
+        check ((h.performer.displayChord.load() & 0xffffffu) == (1u | 1u << 3 | 1u << 7 | 1u << 10), "A progression's seventh makes D in C major Dm7");
+
+        // Changing it leaves the held chord alone; the next key press picks it up.
+        const Performer::ExtensionChange toPlain[] = { { 0, 0u } };
+        in.clear();
+        out.clear();
+        h.performer.process (in, out, 512, 48000.0, 120.0, h.settings, toPlain, 1);
+        check (out.isEmpty(), "Taking the seventh away does not touch the chord that is held");
+
+        in.addEvent (juce::MidiMessage::noteOff (1, 62), 0);
+        in.addEvent (juce::MidiMessage::noteOn (1, 67, (juce::uint8) 96), 0);
+        h.performer.process (in, out, 512, 48000.0, 120.0, h.settings);
+        check ((h.performer.displayChord.load() & 0xffffffu) == (1u | 1u << 4 | 1u << 7), "The next chord is a plain G");
+    }
 
     {
         Harness h;

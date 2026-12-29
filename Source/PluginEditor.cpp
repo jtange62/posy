@@ -9,6 +9,7 @@ namespace
     // Places in the preset list: built-in presets count up from the first number, your own from the second.
     constexpr int factoryItemId = 1;
     constexpr int userItemId = 1001;
+    constexpr int genreNoteItemId = 1000;  // progression list: "minor keys only" notes
 
     juce::Font font (float height, bool bold = false)
     {
@@ -599,6 +600,67 @@ void PlayButton::paintButton (juce::Graphics& g, bool over, bool down)
 }
 
 //==============================================================================
+MidiDragHandle::MidiDragHandle()
+{
+    setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+    setTooltip ("Drag onto a track in your DAW to drop these chords there as a MIDI clip. Click to show the file.");
+}
+
+void MidiDragHandle::paint (juce::Graphics& g)
+{
+    const bool enabled = isEnabled();
+    const auto area = getLocalBounds().toFloat();
+
+    g.setColour (enabled && isMouseOver() ? colours::pad.brighter (0.1f) : colours::pad);
+    g.fillRoundedRectangle (area.reduced (0.5f), 7.0f);
+
+    // A grip, and what it holds.
+    g.setColour (enabled ? colours::teal : colours::muted.darker (0.35f));
+    for (int row = 0; row < 2; ++row)
+        for (int column = -1; column <= 1; ++column)
+            g.fillEllipse (juce::Rectangle<float> (2.4f, 2.4f).withCentre ({ area.getCentreX() + (float) column * 5.0f, 7.0f + (float) row * 4.5f }));
+
+    g.setColour (enabled ? colours::text : colours::muted.darker (0.35f));
+    g.setFont (font (9.5f, true));
+    g.drawText ("MIDI", getLocalBounds().withTrimmedTop (14), juce::Justification::centred, false);
+}
+
+void MidiDragHandle::mouseDown (const juce::MouseEvent&)
+{
+    dragging = false;
+}
+
+void MidiDragHandle::mouseUp (const juce::MouseEvent& e)
+{
+    // A plain click shows the file, for dragging from there or keeping.
+    if (dragging || ! isEnabled() || onFileNeeded == nullptr || e.mouseWasDraggedSinceMouseDown() || ! contains (e.getPosition()))
+        return;
+
+    const auto file = onFileNeeded();
+    if (file.existsAsFile())
+        file.revealToUser();
+}
+
+void MidiDragHandle::mouseDrag (const juce::MouseEvent& e)
+{
+    if (dragging || ! isEnabled() || onFileNeeded == nullptr || e.getDistanceFromDragStart() < 4)
+        return;
+
+    const auto file = onFileNeeded();
+    if (! file.existsAsFile())
+        return;
+
+    // Hands the file to the system, so it can be dropped on a track like any file.
+    dragging = true;
+    juce::Component::SafePointer<MidiDragHandle> safe (this);
+    juce::DragAndDropContainer::performExternalDragDropOfFiles ({ file.getFullPathName() }, false, this, [safe]
+    {
+        if (safe != nullptr)
+            safe->dragging = false;
+    });
+}
+
+//==============================================================================
 PosyEditor::PosyEditor (PosyProcessor& p)
     : juce::AudioProcessorEditor (&p), processor (p), keyboard (p.keyboardState)
 {
@@ -692,7 +754,7 @@ PosyEditor::PosyEditor (PosyProcessor& p)
     progressionBox.onChange = [this]
     {
         const int id = progressionBox.getSelectedId();
-        processor.setProgression (id >= 2 ? id - 2 : -1);
+        processor.setProgression (id >= 2 && id < genreNoteItemId ? id - 2 : -1);
     };
     playButton.setComponentID ("progressionPlay");
     playButton.onClick = [this]
@@ -703,7 +765,11 @@ PosyEditor::PosyEditor (PosyProcessor& p)
         processor.setProgressionPlaying (shouldPlay);
     };
 
-    for (auto* component : std::initializer_list<juce::Component*> { &circle, &keyChords, &progressionBox, &playButton })
+    midiDrag.setComponentID ("progressionMidi");
+    midiFolder = posy::userMidiFolder();
+    midiDrag.onFileNeeded = [this] { return processor.writeProgressionMidi (midiFolder); };
+
+    for (auto* component : std::initializer_list<juce::Component*> { &circle, &keyChords, &progressionBox, &playButton, &midiDrag })
         addAndMakeVisible (component);
 
     const std::pair<juce::ToggleButton*, const char*> toggles[] = {
@@ -858,16 +924,39 @@ void PosyEditor::updateKeySection (uint32_t chordBits, bool chordChanged)
     {
         if (firstUpdate || scaleIndex != lastScale)
         {
-            // The list shows each progression in the numerals of this scale.
+            // The list shows each progression in the numerals of this scale, by genre.
+            const bool minor = posy::isMinorScale (scale);
+            const auto& genres = posy::progressionGenres();
             progressionBox.clear (juce::dontSendNotification);
             progressionBox.addItem ("No progression", 1);
-            for (size_t i = 0; i < all.size(); ++i)
-                if (all[i].minor == posy::isMinorScale (scale))
-                    progressionBox.addItem (utf8 (posy::progressionLabel (all[i], scale)), (int) i + 2);
+
+            for (size_t genre = 0; genre < genres.size(); ++genre)
+            {
+                progressionBox.addSectionHeading (genres[genre]);
+                int listed = 0;
+
+                for (size_t i = 0; i < all.size(); ++i)
+                {
+                    if (all[i].minor == minor && juce::String (all[i].genre) == genres[genre])
+                    {
+                        progressionBox.addItem (utf8 (posy::progressionLabel (all[i], scale)), (int) i + 2);
+                        ++listed;
+                    }
+                }
+
+                if (listed == 0)
+                {
+                    // Say why a genre is empty rather than leave it out.
+                    const int id = genreNoteItemId + (int) genre;
+                    progressionBox.addItem (minor ? "Major keys only" : "Minor keys only", id);
+                    progressionBox.setItemEnabled (id, false);
+                }
+            }
         }
 
         progressionBox.setSelectedId (chosen >= 0 ? chosen + 2 : 1, juce::dontSendNotification);
         playButton.setEnabled (chosen >= 0);
+        midiDrag.setEnabled (chosen >= 0);
         circle.setKey (keyRoot, scale, chosen);
         keyChords.setKey (keyRoot, scale, chosen);
 
@@ -1266,6 +1355,15 @@ void PosyEditor::paint (juce::Graphics& g)
             g.setFont (font (12.5f, true));
             g.drawText (stepNames[i], cell, juce::Justification::centred, false);
         }
+
+        if (count <= perRow)
+        {
+            // Room under a single row to say what the MIDI handle is for.
+            g.setColour (colours::muted);
+            g.setFont (font (11.5f));
+            g.drawText ("Drag MIDI onto a track to keep these chords", stepsArea.withTrimmedTop (36).withHeight (28),
+                        juce::Justification::centred, false);
+        }
     }
 
     // Chord readout
@@ -1343,6 +1441,8 @@ void PosyEditor::resized()
         inner.removeFromTop (10);
         auto row = inner.removeFromTop (28);
         playButton.setBounds (row.removeFromRight (34));
+        row.removeFromRight (6);
+        midiDrag.setBounds (row.removeFromRight (34));
         row.removeFromRight (6);
         progressionBox.setBounds (row);
         inner.removeFromTop (8);

@@ -39,6 +39,7 @@ void Performer::reset()
 {
     numRoots = 0;
     keyswitchMask = 0;
+    progressionExtensions = 0;
     numQualityHeld = 0;
     chord = Chord {};
     on.fill (false);
@@ -53,7 +54,8 @@ void Performer::reset()
 }
 
 void Performer::process (const juce::MidiBuffer& in, juce::MidiBuffer& out, int numSamples,
-                         double newSampleRate, double bpm, const PerformSettings& newSettings)
+                         double newSampleRate, double bpm, const PerformSettings& newSettings,
+                         const ExtensionChange* changes, int numChanges)
 {
     sampleRate = newSampleRate > 0.0 ? newSampleRate : 44100.0;
     const double tempo = bpm > 1.0 ? bpm : 120.0;
@@ -88,15 +90,25 @@ void Performer::process (const juce::MidiBuffer& in, juce::MidiBuffer& out, int 
     }
 
     int position = 0;
+    int nextChange = 0;
+
+    // The next key press picks these up; a chord that is already held is left as it is.
+    const auto applyChanges = [&] (int upTo)
+    {
+        while (nextChange < numChanges && changes[nextChange].time <= upTo)
+            progressionExtensions = changes[nextChange++].extensions;
+    };
 
     for (const auto metadata : in)
     {
         const int time = juce::jlimit (0, juce::jmax (0, numSamples - 1), metadata.samplePosition);
+        applyChanges (time);
         advance (out, position, time);
         position = juce::jmax (position, time);
         handleMessage (metadata.getMessage(), out, position);
     }
 
+    applyChanges (numSamples);
     advance (out, position, numSamples);
     publish();
 }
@@ -460,7 +472,7 @@ Quality Performer::effectiveQuality() const
 unsigned Performer::effectiveExtensions() const
 {
     // Keyswitches 4..7 line up with the Extension bits.
-    return settings.spec.extensions | ((keyswitchMask >> 4) & 0xfu);
+    return settings.spec.extensions | ((keyswitchMask >> 4) & 0xfu) | progressionExtensions;
 }
 
 void Performer::publish()

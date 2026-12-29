@@ -152,7 +152,18 @@ int main (int argc, char* argv[])
 
         // A progression plays its chords one bar at a time (a bar is 96000 samples here).
         check (! play.isEnabled(), "Play is off until a progression is chosen");
-        check (progressionList.getNumItems() == 10, "Major keys list nine progressions and 'No progression'");
+        const auto listed = [&] (bool enabled)
+        {
+            // Progressions that can be picked, or the greyed-out notes under a genre that has none for this key.
+            int count = 0;
+            for (int i = 0; i < progressionList.getNumItems(); ++i)
+                if (const int id = progressionList.getItemId (i); id >= 2 && progressionList.isItemEnabled (id) == enabled)
+                    ++count;
+            return count;
+        };
+        check (listed (true) == 17 && listed (false) == 1, "Major keys list seventeen progressions, and say trap is for minor keys");
+        auto& midiDrag = *dynamic_cast<MidiDragHandle*> (editor->findChildWithID ("progressionMidi"));
+        check (! midiDrag.isEnabled(), "The MIDI handle is off until a progression is chosen");
         progressionList.setSelectedId (posy::progressionIndex ("pop") + 2, juce::sendNotificationSync);
         pump (60);
         check (processor.progression() == posy::progressionIndex ("pop") && play.isEnabled(), "Choosing a progression enables Play");
@@ -196,12 +207,100 @@ int main (int argc, char* argv[])
             check (processor.progression() == posy::progressionIndex ("pop"), "The chosen progression survives a state save and reload");
         }
 
+        // Genre progressions bring their own sevenths and ninths.
+        circle.onKeyChosen (0, false);
+        progressionList.setSelectedId (posy::progressionIndex ("rnb-neo") + 2, juce::sendNotificationSync);
+        pump (60);
+        check (midiDrag.isEnabled(), "The MIDI handle is on once a progression is chosen");
+        play.onClick();
+        heard.clear();
+        run (47);
+        for (int bar = 0; bar < 4; ++bar)
+        {
+            heard.add (chordNow());
+            run (188);
+        }
+        check (heard.joinIntoString (" ") == "Dm9 G7 Cmaj9 Fmaj7", "Neo soul in C plays Dm9 G7 Cmaj9 Fmaj7, got " + heard.joinIntoString (" "));
+        play.onClick();
+        run (2);
+        processor.keyboardState.noteOn (1, 62, 0.8f);
+        run (2);
+        check (chordNow() == "Dm", "Once it stops, a key played by hand is a plain chord again, got " + chordNow());
+        processor.keyboardState.noteOff (1, 62, 0.0f);
+        run (2);
+
+        // The MIDI handle writes the progression as a file to drag into a DAW.
+        {
+            const auto midiFolder = folder.getChildFile ("midi-test");
+            midiFolder.deleteRecursively();
+            posyEditor->setMidiFolder (midiFolder);
+            const auto file = midiDrag.onFileNeeded();
+            check (file.existsAsFile() && file.getFileName() == "Neo soul in C major.mid" && file.getParentDirectory() == midiFolder,
+                   "The MIDI handle writes 'Neo soul in C major.mid', got " + file.getFullPathName());
+
+            juce::MidiFile midiFile;
+            juce::FileInputStream stream (file);
+            const bool readable = stream.openedOk() && midiFile.readFrom (stream) && midiFile.getNumTracks() == 1;
+            check (readable, "The file reads back as a MIDI file");
+
+            if (readable)
+            {
+                // Each bar's notes are the chord the plugin plays for that bar: Dm9, G7, Cmaj9, Fmaj7.
+                juce::StringArray bars;
+                const auto& track = *midiFile.getTrack (0);
+                for (int bar = 0; bar < 4; ++bar)
+                {
+                    uint32_t mask = 0;
+                    const int roots[] = { 2, 7, 0, 5 };
+                    for (int i = 0; i < track.getNumEvents(); ++i)
+                        if (const auto& m = track.getEventPointer (i)->message; m.isNoteOn() && m.getTimeStamp() == bar * 1920.0)
+                            mask |= 1u << ((m.getNoteNumber() - roots[bar] + 120) % 12);
+                    // Ninths sit two semitones above the root; the chord namer wants them at fourteen.
+                    if ((mask & (1u << 2)) != 0)
+                        mask = (mask & ~(1u << 2)) | (1u << 14);
+                    bars.add (posy::chordName (roots[bar], mask));
+                }
+                check (bars.joinIntoString (" ") == "Dm9 G7 Cmaj9 Fmaj7", "The file holds Dm9 G7 Cmaj9 Fmaj7, got " + bars.joinIntoString (" "));
+                check (midiFile.getLastTimestamp() == 4 * 1920.0, "and is four bars long");
+            }
+
+            // The key it is written in follows the key that is chosen.
+            circle.onKeyChosen (7, false);
+            pump (60);
+            check (midiDrag.onFileNeeded().getFileName() == "Neo soul in G major.mid", "In G it is named for G");
+            circle.onKeyChosen (0, false);
+            midiFolder.deleteRecursively();
+        }
+
         // Minor keys have their own progressions, so the choice is cleared.
         circle.onKeyChosen (9, true);
         pump (80);
         check (processor.progression() == -1, "Moving to a minor key clears a major-key progression");
-        check (progressionList.getNumItems() == 9, "Minor keys list eight progressions and 'No progression'");
+        check (listed (true) == 22 && listed (false) == 0, "Minor keys list twenty-two progressions");
+        check (! midiDrag.isEnabled(), "With no progression the MIDI handle is off again");
         ok = save (*editor, folder.getChildFile ("posy-key-minor.png")) && ok;
+
+        // A house progression in A minor, for the picture, and its list.
+        progressionList.setSelectedId (posy::progressionIndex ("house-deep") + 2, juce::sendNotificationSync);
+        pump (60);
+        play.onClick();
+        run (47 + 188);
+        pump (80);
+        check (chordNow() == "Dm9", "Deep in A minor reaches Dm9 in bar two, got " + chordNow());
+        ok = save (*editor, folder.getChildFile ("posy-genre.png")) && ok;
+
+        progressionList.showPopup();
+        pump (200);
+        for (int i = 0; i < juce::Desktop::getInstance().getNumComponents(); ++i)
+            if (auto* popup = juce::Desktop::getInstance().getComponent (i); popup != nullptr && popup != editor.get())
+                ok = save (*popup, folder.getChildFile ("posy-progression-list-" + juce::String (i) + ".png")) && ok;
+        juce::PopupMenu::dismissAllActiveMenus();
+        pump (60);
+
+        play.onClick();
+        run (2);
+        progressionList.setSelectedId (1, juce::sendNotificationSync);
+        pump (60);
     }
 
     // 6. Presets, using a scratch folder in place of Documents / Posy / Presets.

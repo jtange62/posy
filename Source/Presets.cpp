@@ -188,6 +188,11 @@ juce::File userPresetFolder()
     return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Posy").getChildFile ("Presets");
 }
 
+juce::File userMidiFolder()
+{
+    return userPresetFolder().getSiblingFile ("MIDI");
+}
+
 juce::String presetFileStem (const juce::String& name)
 {
     juce::String cleaned;

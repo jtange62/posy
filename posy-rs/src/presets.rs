@@ -178,6 +178,11 @@ fn file_stem(name: &str) -> String {
     }
 }
 
+/// Documents / Posy / MIDI: where progressions dragged out as MIDI are written.
+pub fn midi_dir() -> Option<PathBuf> {
+    Some(user_dir()?.parent()?.join("MIDI"))
+}
+
 fn path_for(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{}.json", file_stem(name)))
 }

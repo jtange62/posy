@@ -20,3 +20,7 @@ lto = "thin"
 # The audio code is unusable without optimisation, so optimise it in debug builds too.
 [profile.dev]
 opt-level = 2
+
+[target."cfg(windows)".dependencies]
+drag = "2"
+raw-window-handle = "0.6"
