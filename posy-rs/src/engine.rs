@@ -2,6 +2,7 @@
 
 use crate::chord::{ChordSpec, Quality, Scale, Spread, VoicingMode, EXT_6, EXT_9, EXT_MAJ7, EXT_MIN7};
 use crate::fx::{Chorus, Delay, Reverb, Smoothed};
+use crate::key::{Player, Steps};
 use crate::performer::{ArpPattern, Display, KeyEvent, NoteEvent, PerformSettings, Performer, PlayMode, Timed};
 use crate::synth::{sound_index, Synth, SynthSettings, SOUNDS};
 use serde::{Deserialize, Serialize};
@@ -210,6 +211,8 @@ pub enum Msg {
     /// Pitch bend in semitones.
     Bend(f32),
     SustainPedal(bool),
+    /// The progression to play, as the keys it presses; `None` stops it.
+    Progression(Option<Steps>),
 }
 
 pub struct Engine {
@@ -217,6 +220,8 @@ pub struct Engine {
     params: Params,
     tempo: f64,
     performer: Performer,
+    progression: Option<Steps>,
+    player: Player,
     synth: Synth,
     chorus: Chorus,
     delay: Delay,
@@ -241,6 +246,8 @@ impl Engine {
             params,
             tempo: 120.0,
             performer: Performer::new(),
+            progression: None,
+            player: Player::default(),
             synth: Synth::new(sample_rate),
             chorus: Chorus::new(sample_rate),
             delay: Delay::new(sample_rate),
@@ -263,11 +270,12 @@ impl Engine {
             Msg::Tempo(bpm) => self.tempo = bpm.clamp(20.0, 400.0),
             Msg::Bend(semitones) => self.synth.set_pitch_bend(semitones),
             Msg::SustainPedal(down) => self.synth.set_sustain_pedal(down),
+            Msg::Progression(steps) => self.progression = steps,
         }
     }
 
     pub fn display(&self) -> Display {
-        self.performer.display()
+        Display { progression_step: self.player.step(), ..self.performer.display() }
     }
 
     /// Fills `left` and `right` (same length) with the next stretch of audio.
@@ -286,6 +294,9 @@ impl Engine {
         let n = left.len();
         left.fill(0.0);
         right.fill(0.0);
+
+        // The progression presses its keys after any that arrived from outside.
+        self.player.process(self.progression.as_ref(), &mut self.keys, n, self.sample_rate as f64, self.tempo);
 
         // Keys in, chord notes out.
         self.notes.clear();
@@ -465,5 +476,42 @@ mod tests {
         // Missing and unknown fields fall back to defaults rather than failing.
         let partial: Params = serde_json::from_str(r#"{ "sound": "No Such Sound", "reverb": 0.9 }"#).unwrap();
         assert_eq!(partial, Params { reverb: 0.9, ..Params::default() });
+    }
+}
+
+#[cfg(test)]
+mod progression_tests {
+    use super::*;
+    use crate::key::PROGRESSIONS;
+
+    #[test]
+    fn a_progression_plays_its_chords_in_key() {
+        let mut engine = Engine::new(48_000.0);
+        let params = Params { key_lock: true, reverb: 0.0, chorus: 0.0, ..Params::default() };
+        engine.handle(Msg::Params(params));
+        engine.handle(Msg::Tempo(240.0)); // one bar a second
+        engine.handle(Msg::Progression(Some(PROGRESSIONS[0].steps(0, Scale::Major))));
+
+        let (mut left, mut right) = (vec![0.0f32; 24_000], vec![0.0f32; 24_000]);
+        let mut chords = Vec::new();
+        let mut steps = Vec::new();
+        for _ in 0..8 {
+            engine.process(&mut left, &mut right);
+            assert!(left.iter().any(|s| s.abs() > 0.01), "the progression is audible");
+            let display = engine.display();
+            chords.push(display.chord.map(|(root, mask)| crate::chord::chord_name(root, mask)).unwrap_or_default());
+            steps.push(display.progression_step);
+        }
+        // Two readings per bar: C, G, Am, F.
+        assert_eq!(chords, ["C", "C", "G", "G", "Am", "Am", "F", "F"]);
+        assert_eq!(steps, [Some(0), Some(0), Some(1), Some(1), Some(2), Some(2), Some(3), Some(3)]);
+
+        engine.handle(Msg::Progression(None));
+        for _ in 0..12 {
+            engine.process(&mut left, &mut right);
+        }
+        assert_eq!(engine.display().chord, None);
+        assert_eq!(engine.display().progression_step, None);
+        assert!(left.iter().all(|s| s.abs() < 1.0e-3), "silent after stopping");
     }
 }

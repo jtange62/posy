@@ -1,5 +1,6 @@
 #pragma once
 
+#include "KeyTools.h"
 #include "ParamIds.h"
 #include "Performer.h"
 #include "Presets.h"
@@ -50,6 +51,14 @@ public:
     /** True if the settings are still what the preset holds. */
     bool matches (const posy::PresetValues&) const;
 
+    /** Chooses a progression by its place in the list; -1 for none. It is kept in the saved state. */
+    void setProgression (int index);
+    int progression() const               { return chosenProgression.load (std::memory_order_relaxed); }
+    void setProgressionPlaying (bool);
+    bool isProgressionPlaying() const     { return progressionPlaying.load (std::memory_order_relaxed); }
+    /** The bar of the progression being played, or -1. */
+    int progressionStep() const           { return playingStep.load (std::memory_order_relaxed); }
+
     juce::AudioProcessorValueTreeState apvts;
     juce::MidiKeyboardState keyboardState;   // keys from the on-screen keyboard and from the host
     posy::Performer performer;
@@ -59,6 +68,10 @@ private:
     posy::PerformSettings readPerformSettings() const;
     float param (const char* id) const;
     void processDelay (juce::AudioBuffer<float>&, double bpm);
+
+    std::atomic<int> chosenProgression { -1 }, playingStep { -1 };
+    std::atomic<bool> progressionPlaying { false };
+    posy::ProgressionPlayer progressionPlayer;
 
     posy::SynthSettings synthSettings;
     juce::Synthesiser synth;

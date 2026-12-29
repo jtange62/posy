@@ -59,7 +59,8 @@ impl Scale {
         }
     }
 
-    fn steps(self) -> [i32; 7] {
+    /// Semitones above the tonic for each of the seven degrees.
+    pub fn steps(self) -> [i32; 7] {
         match self {
             Scale::Major => [0, 2, 4, 5, 7, 9, 11],
             Scale::Minor => [0, 2, 3, 5, 7, 8, 10],

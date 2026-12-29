@@ -230,6 +230,9 @@ pub struct Session {
     pub preset_is_user: bool,
     #[serde(default = "default_tempo")]
     pub tempo: f64,
+    /// The id of the chosen progression.
+    #[serde(default)]
+    pub progression: Option<String>,
 }
 
 fn default_tempo() -> f64 {
@@ -327,7 +330,7 @@ mod tests {
         let path = dir.join("Posy").join("session.json");
         assert!(load_session_from(&path).is_none());
 
-        let session = Session { params: factory()[4].params, preset: Some("Glass Arp".into()), preset_is_user: false, tempo: 96.0 };
+        let session = Session { params: factory()[4].params, preset: Some("Glass Arp".into()), preset_is_user: false, tempo: 96.0, progression: Some("pop".into()) };
         save_session_to(&path, &session).unwrap();
         assert_eq!(load_session_from(&path), Some(session));
         let _ = fs::remove_dir_all(&dir);

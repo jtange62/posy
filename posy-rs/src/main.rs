@@ -9,6 +9,7 @@ mod audio;
 mod chord;
 mod engine;
 mod fx;
+mod key;
 mod midi;
 mod performer;
 mod presets;

@@ -133,6 +133,8 @@ pub struct Display {
     pub held_pads: u32,
     /// One bit per held root key.
     pub held_keys: u128,
+    /// The step of the progression being played, if one is.
+    pub progression_step: Option<usize>,
 }
 
 pub struct Performer {
@@ -211,6 +213,7 @@ impl Performer {
             sounding,
             held_pads: self.keyswitch_mask | self.pad_mask,
             held_keys: self.roots.iter().fold(0, |mask, root| mask | (1 << root.note)),
+            progression_step: None,
         }
     }
 
