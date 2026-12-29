@@ -32,6 +32,9 @@ const std::vector<Preset>& factoryPresets();
 /** Documents / Posy / Presets. */
 juce::File userPresetFolder();
 
+/** Documents / Posy / MIDI: where progressions dragged out as MIDI are written. */
+juce::File userMidiFolder();
+
 /** Every readable preset in a folder, sorted by name. Files that do not parse are skipped. */
 std::vector<Preset> loadPresetFolder (const juce::File& folder);
 

@@ -1,7 +1,8 @@
 //! The key section: the chords that fit a key, where they sit on the circle of
-//! fifths, a set of common progressions, and the player that steps through one.
+//! fifths, a set of common progressions, the player that steps through one, and
+//! the MIDI clip of one for dragging into a DAW.
 
-use crate::chord::{pitch_class_name, Scale};
+use crate::chord::{build_chord, chord_name, pitch_class_name, ChordSpec, Scale, EXT_9, EXT_MIN7};
 use crate::performer::{KeyEvent, Timed};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +29,15 @@ impl Triad {
             None
         }
     }
+
+    fn intervals(self) -> u32 {
+        match self {
+            Triad::Major => 1 | 1 << 4 | 1 << 7,
+            Triad::Minor => 1 | 1 << 3 | 1 << 7,
+            Triad::Dim => 1 | 1 << 3 | 1 << 6,
+            Triad::Aug => 1 | 1 << 4 | 1 << 8,
+        }
+    }
 }
 
 /// The chord built on one degree of a key.
@@ -40,12 +50,20 @@ pub struct KeyChord {
     pub triad: Triad,
     /// The key to press for this chord.
     pub note: u8,
+    /// EXT_ bits a progression adds (sevenths, ninths).
+    pub extensions: u32,
+    /// Every interval in the chord, bit i = i semitones.
+    pub intervals: u32,
 }
 
 impl KeyChord {
-    /// C, Dm, B°, Eb+
+    /// C, Dm, B°, Eb+; with extensions Dm7, Cmaj9
     pub fn name(&self) -> String {
-        triad_name(self.root, self.triad)
+        if self.extensions == 0 {
+            triad_name(self.root, self.triad)
+        } else {
+            chord_name(self.root, self.intervals)
+        }
     }
 
     /// I, ii, vii°, III+
@@ -89,7 +107,14 @@ pub fn chords_in_key(key_root: i32, scale: Scale) -> [KeyChord; 7] {
             (4, 8) => Triad::Aug,
             _ => Triad::Minor,
         };
-        KeyChord { degree, root: (key_root + steps[degree]).rem_euclid(12), triad, note: (tonic + steps[degree]) as u8 }
+        KeyChord {
+            degree,
+            root: (key_root + steps[degree]).rem_euclid(12),
+            triad,
+            note: (tonic + steps[degree]) as u8,
+            extensions: 0,
+            intervals: triad.intervals(),
+        }
     })
 }
 
@@ -139,30 +164,81 @@ pub struct Progression {
     /// Stable name used when saving.
     pub id: &'static str,
     pub name: &'static str,
+    /// One of GENRES.
+    pub genre: &'static str,
     /// Whether it belongs to minor keys or major ones.
     pub minor: bool,
     /// Scale degrees, 0 = the tonic. One bar each.
     pub degrees: &'static [u8],
+    /// One character per bar: '7' adds the key's seventh, '9' its seventh and
+    /// ninth; anything else, or none, leaves a triad.
+    pub colours: &'static str,
 }
 
+/// The genres, in the order they are listed.
+pub const GENRES: [&str; 6] = [CLASSIC, HIP_HOP, TRAP, HOUSE, RNB, LOFI];
+
+const CLASSIC: &str = "Classic";
+const HIP_HOP: &str = "Hip hop";
+const TRAP: &str = "Trap";
+const HOUSE: &str = "House";
+const RNB: &str = "R&B";
+const LOFI: &str = "Lo-fi";
+
+const fn classic(id: &'static str, name: &'static str, minor: bool, degrees: &'static [u8]) -> Progression {
+    Progression { id, name, genre: CLASSIC, minor, degrees, colours: "" }
+}
+
+const fn genre(genre: &'static str, id: &'static str, name: &'static str, minor: bool, degrees: &'static [u8], colours: &'static str) -> Progression {
+    Progression { id, name, genre, minor, degrees, colours }
+}
+
+// Keep in step with progressions() in Source/KeyTools.cpp.
 pub const PROGRESSIONS: &[Progression] = &[
-    Progression { id: "pop", name: "Pop", minor: false, degrees: &[0, 4, 5, 3] },
-    Progression { id: "fifties", name: "Fifties", minor: false, degrees: &[0, 5, 3, 4] },
-    Progression { id: "rock", name: "Three chord", minor: false, degrees: &[0, 3, 4, 3] },
-    Progression { id: "ballad", name: "Ballad", minor: false, degrees: &[5, 3, 0, 4] },
-    Progression { id: "jazz", name: "Jazz", minor: false, degrees: &[1, 4, 0, 0] },
-    Progression { id: "turnaround", name: "Turnaround", minor: false, degrees: &[0, 5, 1, 4] },
-    Progression { id: "rising", name: "Rising", minor: false, degrees: &[3, 4, 2, 5] },
-    Progression { id: "canon", name: "Canon", minor: false, degrees: &[0, 4, 5, 2, 3, 0, 3, 4] },
-    Progression { id: "blues", name: "12-bar blues", minor: false, degrees: &[0, 0, 0, 0, 3, 3, 0, 0, 4, 3, 0, 4] },
-    Progression { id: "epic", name: "Epic", minor: true, degrees: &[0, 5, 2, 6] },
-    Progression { id: "descent", name: "Descent", minor: true, degrees: &[0, 6, 5, 4] },
-    Progression { id: "minor-three", name: "Three chord", minor: true, degrees: &[0, 3, 4, 0] },
-    Progression { id: "minor-jazz", name: "Jazz", minor: true, degrees: &[1, 4, 0, 0] },
-    Progression { id: "drive", name: "Drive", minor: true, degrees: &[0, 6, 5, 6] },
-    Progression { id: "lift", name: "Lift", minor: true, degrees: &[0, 3, 6, 2] },
-    Progression { id: "lament", name: "Lament", minor: true, degrees: &[0, 5, 3, 4] },
-    Progression { id: "minor-blues", name: "12-bar minor blues", minor: true, degrees: &[0, 0, 0, 0, 3, 3, 0, 0, 5, 4, 0, 0] },
+    classic("pop", "Pop", false, &[0, 4, 5, 3]),
+    classic("fifties", "Fifties", false, &[0, 5, 3, 4]),
+    classic("rock", "Three chord", false, &[0, 3, 4, 3]),
+    classic("ballad", "Ballad", false, &[5, 3, 0, 4]),
+    classic("jazz", "Jazz", false, &[1, 4, 0, 0]),
+    classic("turnaround", "Turnaround", false, &[0, 5, 1, 4]),
+    classic("rising", "Rising", false, &[3, 4, 2, 5]),
+    classic("canon", "Canon", false, &[0, 4, 5, 2, 3, 0, 3, 4]),
+    classic("blues", "12-bar blues", false, &[0, 0, 0, 0, 3, 3, 0, 0, 4, 3, 0, 4]),
+    classic("epic", "Epic", true, &[0, 5, 2, 6]),
+    classic("descent", "Descent", true, &[0, 6, 5, 4]),
+    classic("minor-three", "Three chord", true, &[0, 3, 4, 0]),
+    classic("minor-jazz", "Jazz", true, &[1, 4, 0, 0]),
+    classic("drive", "Drive", true, &[0, 6, 5, 6]),
+    classic("lift", "Lift", true, &[0, 3, 6, 2]),
+    classic("lament", "Lament", true, &[0, 5, 3, 4]),
+    classic("minor-blues", "12-bar minor blues", true, &[0, 0, 0, 0, 3, 3, 0, 0, 5, 4, 0, 0]),
+    //
+    genre(HIP_HOP, "hiphop-soul", "Soul sample", false, &[3, 2, 1, 0], "7777"),
+    genre(HIP_HOP, "hiphop-nod", "Head nod", false, &[0, 3], "77"),
+    genre(HIP_HOP, "hiphop-boombap", "Boom bap", true, &[0, 3], "77"),
+    genre(HIP_HOP, "hiphop-night", "Night ride", true, &[0, 5, 2, 4], "9777"),
+    genre(HIP_HOP, "hiphop-dusty", "Dusty", true, &[5, 4, 0, 0], "7799"),
+    //
+    genre(TRAP, "trap-dark", "Dark", true, &[0, 5], ""),
+    genre(TRAP, "trap-step", "Half step", true, &[0, 1], ""),
+    genre(TRAP, "trap-sad", "Sad", true, &[5, 6, 0, 0], ""),
+    genre(TRAP, "trap-menace", "Menace", true, &[0, 0, 5, 4], ""),
+    genre(TRAP, "trap-cold", "Cold", true, &[0, 2, 5, 4], ""),
+    //
+    genre(HOUSE, "house-deep", "Deep", true, &[0, 3, 5, 4], "9977"),
+    genre(HOUSE, "house-piano", "Piano", true, &[0, 2, 6, 3], ""),
+    genre(HOUSE, "house-late", "Late night", true, &[3, 4, 0, 0], "7799"),
+    genre(HOUSE, "house-anthem", "Anthem", false, &[3, 0, 4, 5], ""),
+    genre(HOUSE, "house-disco", "Disco", false, &[1, 4, 0, 5], "7777"),
+    //
+    genre(RNB, "rnb-neo", "Neo soul", false, &[1, 4, 0, 3], "9797"),
+    genre(RNB, "rnb-slow", "Slow jam", false, &[0, 2, 3, 4], "7777"),
+    genre(RNB, "rnb-velvet", "Velvet", true, &[3, 6, 2, 5], "7777"),
+    genre(RNB, "rnb-after", "After hours", true, &[0, 4, 3, 4], "9777"),
+    //
+    genre(LOFI, "lofi-study", "Study", false, &[0, 3, 2, 5], "7777"),
+    genre(LOFI, "lofi-rain", "Rainy", false, &[1, 4, 2, 5], "7777"),
+    genre(LOFI, "lofi-dusk", "Dusk", true, &[3, 0, 5, 4], "9977"),
 ];
 
 pub fn progression_index(id: &str) -> Option<usize> {
@@ -170,10 +246,39 @@ pub fn progression_index(id: &str) -> Option<usize> {
 }
 
 impl Progression {
+    /// The EXT_ bits one bar adds to its chord.
+    pub fn extensions(&self, step: usize) -> u32 {
+        match self.colours.as_bytes().get(step) {
+            // With key lock on this is the key's own seventh.
+            Some(b'7') => EXT_MIN7,
+            Some(b'9') => EXT_MIN7 | EXT_9,
+            _ => 0,
+        }
+    }
+
     /// The chords of the progression in a key, one per bar.
     pub fn chords(&self, key_root: i32, scale: Scale) -> Vec<KeyChord> {
         let in_key = chords_in_key(key_root, scale);
-        self.degrees.iter().map(|&degree| in_key[degree as usize % 7]).collect()
+        self.degrees
+            .iter()
+            .enumerate()
+            .map(|(step, &degree)| {
+                let mut chord = in_key[degree as usize % 7];
+                chord.extensions = self.extensions(step);
+                if chord.extensions != 0 {
+                    let spec = ChordSpec {
+                        root: i32::from(chord.note),
+                        key_lock: true,
+                        key_root: key_root.rem_euclid(12),
+                        scale,
+                        extensions: chord.extensions,
+                        ..ChordSpec::default()
+                    };
+                    chord.intervals = build_chord(&spec).interval_mask;
+                }
+                chord
+            })
+            .collect()
     }
 
     /// "Pop   I – V – vi – IV"; long progressions show their name alone.
@@ -189,22 +294,130 @@ impl Progression {
         let mut steps = Steps::default();
         for chord in self.chords(key_root, scale).iter().take(MAX_STEPS) {
             steps.notes[steps.len as usize] = chord.note;
+            steps.extensions[steps.len as usize] = chord.extensions as u8;
             steps.len += 1;
         }
         steps
     }
+
+    /// "Pop in G major"
+    pub fn clip_name(&self, key_root: i32, scale: Scale) -> String {
+        format!("{} in {} {}", self.name, pitch_class_name(key_root), scale.label().to_lowercase())
+    }
+
+    /// The progression as block chords, one bar each, voiced the way the chord
+    /// engine would voice them with these settings (the key comes from them too).
+    pub fn clip(&self, settings: &ChordSpec) -> Vec<ClipNote> {
+        let steps = self.steps(settings.key_root, settings.scale);
+        let mut notes = Vec::new();
+        for index in 0..steps.len() {
+            let (note, extensions) = steps.get(index);
+            let spec = ChordSpec {
+                root: i32::from(note),
+                // A progression is its key's own chords.
+                key_lock: true,
+                extensions: settings.extensions | extensions,
+                ..*settings
+            };
+            for &note in build_chord(&spec).notes() {
+                notes.push(ClipNote {
+                    start: index as f64 * Player::BEATS_PER_STEP,
+                    length: Player::BEATS_PER_STEP,
+                    note: note.clamp(0, 127) as u8,
+                    velocity: Player::VELOCITY,
+                });
+            }
+        }
+        notes
+    }
+}
+
+/// One note of a clip. Times are in beats (quarter notes) from the clip's start.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClipNote {
+    pub start: f64,
+    pub length: f64,
+    pub note: u8,
+    pub velocity: u8,
+}
+
+/// A standard MIDI file (one track, 480 ticks to the beat) holding the notes.
+pub fn midi_file(notes: &[ClipNote], track_name: &str) -> Vec<u8> {
+    const TICKS_PER_BEAT: i64 = 480;
+    const TICKS_PER_BAR: i64 = 4 * TICKS_PER_BEAT;
+
+    // (tick, on, note, velocity): note-offs sort ahead of note-ons at the same tick.
+    let mut events: Vec<(i64, u8, u8, u8)> = Vec::new();
+    let mut end = 0;
+    for n in notes {
+        let on = ((n.start * TICKS_PER_BEAT as f64).round() as i64).max(0);
+        let off = (((n.start + n.length) * TICKS_PER_BEAT as f64).round() as i64).max(on + 1);
+        let note = n.note.min(127);
+        events.push((on, 1, note, n.velocity.clamp(1, 127)));
+        events.push((off, 0, note, 0));
+        end = end.max(off);
+    }
+    events.sort_by_key(|&(tick, on, note, _)| (tick, on, note));
+
+    fn variable_length(track: &mut Vec<u8>, mut value: i64) {
+        let mut bytes = vec![(value & 0x7f) as u8];
+        loop {
+            value >>= 7;
+            if value <= 0 {
+                break;
+            }
+            bytes.push((value & 0x7f) as u8 | 0x80);
+        }
+        track.extend(bytes.iter().rev());
+    }
+
+    // Track name, then a 4/4 time signature.
+    let name = &track_name.as_bytes()[..track_name.len().min(127)];
+    let mut track = vec![0, 0xff, 0x03, name.len() as u8];
+    track.extend_from_slice(name);
+    track.extend_from_slice(&[0, 0xff, 0x58, 4, 4, 2, 24, 8]);
+
+    let mut now = 0;
+    for &(tick, on, note, velocity) in &events {
+        variable_length(&mut track, tick - now);
+        track.extend_from_slice(&[if on == 1 { 0x90 } else { 0x80 }, note, velocity]);
+        now = tick;
+    }
+
+    // The track ends on a bar line, so the clip loops cleanly.
+    end = (end + TICKS_PER_BAR - 1) / TICKS_PER_BAR * TICKS_PER_BAR;
+    variable_length(&mut track, end - now);
+    track.extend_from_slice(&[0xff, 0x2f, 0]);
+
+    let mut file = b"MThd".to_vec();
+    file.extend_from_slice(&[0, 0, 0, 6, 0, 0, 0, 1, (TICKS_PER_BEAT >> 8) as u8, (TICKS_PER_BEAT & 0xff) as u8]);
+    file.extend_from_slice(b"MTrk");
+    file.extend_from_slice(&(track.len() as u32).to_be_bytes());
+    file.extend_from_slice(&track);
+    file
 }
 
 pub const MAX_STEPS: usize = 16;
 
-/// The keys a progression presses, in order.
+/// The keys a progression presses, in order, and what each bar adds to its chord.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Steps {
     notes: [u8; MAX_STEPS],
+    extensions: [u8; MAX_STEPS],
     len: u8,
 }
 
 impl Steps {
+    pub fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    /// The key for one bar, and the EXT_ bits to add to its chord.
+    pub fn get(&self, index: usize) -> (u8, u32) {
+        (self.notes[index], u32::from(self.extensions[index]))
+    }
+
+    #[cfg(test)]
     pub fn notes(&self) -> &[u8] {
         &self.notes[..self.len as usize]
     }
@@ -213,7 +426,8 @@ impl Steps {
 /// Plays a progression by pressing one key per bar, in time with the tempo.
 #[derive(Default)]
 pub struct Player {
-    held: Option<u8>,
+    /// The key being held, and what its bar adds to the chord.
+    held: Option<(u8, u32)>,
     step: usize,
     /// Samples into the current step.
     position: f64,
@@ -230,16 +444,19 @@ impl Player {
 
     /// Adds this block's key presses to `out`. `steps` is `None` when stopped.
     pub fn process(&mut self, steps: Option<&Steps>, out: &mut Vec<Timed<KeyEvent>>, num_samples: usize, sample_rate: f64, bpm: f64) {
-        let notes = steps.map(Steps::notes).unwrap_or_default();
-
-        if notes.is_empty() {
-            if let Some(note) = self.held.take() {
-                out.push(Timed { time: 0, event: KeyEvent::Up { note } });
+        let steps = match steps {
+            Some(steps) if steps.len() > 0 => steps,
+            _ => {
+                if let Some((note, _)) = self.held.take() {
+                    out.push(Timed { time: 0, event: KeyEvent::Up { note } });
+                    // Keys played by hand are plain again.
+                    out.push(Timed { time: 0, event: KeyEvent::Colour { extensions: 0 } });
+                }
+                self.step = 0;
+                self.position = 0.0;
+                return;
             }
-            self.step = 0;
-            self.position = 0.0;
-            return;
-        }
+        };
 
         let step_length = (Self::BEATS_PER_STEP * 60.0 / bpm.max(1.0) * sample_rate).max(1.0);
 
@@ -248,9 +465,9 @@ impl Player {
             self.step = 0;
             self.position = 0.0;
         }
-        self.step %= notes.len();
-        if self.held != Some(notes[self.step]) {
-            self.press(notes[self.step], 0, out);
+        self.step %= steps.len();
+        if self.held != Some(steps.get(self.step)) {
+            self.press(steps.get(self.step), 0, out);
         }
 
         let mut time = 0.0;
@@ -262,17 +479,18 @@ impl Player {
             }
             time += to_next;
             self.position = 0.0;
-            self.step = (self.step + 1) % notes.len();
+            self.step = (self.step + 1) % steps.len();
             // Every bar is struck afresh, also when the chord repeats.
-            self.press(notes[self.step], time as usize, out);
+            self.press(steps.get(self.step), time as usize, out);
         }
     }
 
-    fn press(&mut self, note: u8, time: usize, out: &mut Vec<Timed<KeyEvent>>) {
-        if let Some(previous) = self.held.replace(note) {
+    fn press(&mut self, step: (u8, u32), time: usize, out: &mut Vec<Timed<KeyEvent>>) {
+        if let Some((previous, _)) = self.held.replace(step) {
             out.push(Timed { time, event: KeyEvent::Up { note: previous } });
         }
-        out.push(Timed { time, event: KeyEvent::Down { note, velocity: Self::VELOCITY } });
+        out.push(Timed { time, event: KeyEvent::Colour { extensions: step.1 } });
+        out.push(Timed { time, event: KeyEvent::Down { note: step.0, velocity: Self::VELOCITY } });
     }
 }
 
@@ -369,6 +587,7 @@ mod tests {
         assert_eq!(chords, ["C", "G", "Am", "F"]);
         assert_eq!(pop.label(Scale::Major), "Pop   I – V – vi – IV");
         assert_eq!(pop.steps(0, Scale::Major).notes(), [60, 67, 69, 65]);
+        assert!(pop.chords(0, Scale::Major).iter().all(|chord| chord.extensions == 0));
 
         let epic = &PROGRESSIONS[progression_index("epic").unwrap()];
         let chords: Vec<String> = epic.chords(9, Scale::Minor).iter().map(KeyChord::name).collect();
@@ -418,14 +637,14 @@ mod tests {
         let in_g = PROGRESSIONS[0].steps(7, Scale::Major);
         out.clear();
         player.process(Some(&in_g), &mut out, block, sample_rate, bpm);
-        assert_eq!(out.len(), 2);
-        assert!(matches!(out[0].event, KeyEvent::Up { note: 67 }) && matches!(out[1].event, KeyEvent::Down { note: 62, .. }));
+        assert_eq!(out.len(), 3);
+        assert!(matches!(out[0].event, KeyEvent::Up { note: 67 }) && matches!(out[2].event, KeyEvent::Down { note: 62, .. }));
         assert_eq!(player.step(), Some(1));
 
         // Stopping lets go.
         out.clear();
         player.process(None, &mut out, block, sample_rate, bpm);
-        assert!(matches!(out[..], [Timed { time: 0, event: KeyEvent::Up { note: 62 } }]));
+        assert!(matches!(out[..], [Timed { time: 0, event: KeyEvent::Up { note: 62 } }, Timed { time: 0, event: KeyEvent::Colour { extensions: 0 } }]));
         assert_eq!(player.step(), None);
         out.clear();
         player.process(None, &mut out, block, sample_rate, bpm);
@@ -439,7 +658,107 @@ mod tests {
         let mut out = Vec::new();
         // One block that spans two and a half bars at a very fast tempo.
         player.process(Some(&blues), &mut out, 1000, 1000.0, 600.0);
-        let events: Vec<(usize, bool)> = out.iter().map(|t| (t.time, matches!(t.event, KeyEvent::Down { .. }))).collect();
+        let events: Vec<(usize, bool)> = out
+            .iter()
+            .filter(|t| !matches!(t.event, KeyEvent::Colour { .. }))
+            .map(|t| (t.time, matches!(t.event, KeyEvent::Down { .. })))
+            .collect();
         assert_eq!(events, [(0, true), (400, false), (400, true), (800, false), (800, true)]);
+    }
+
+    fn by_id(id: &str) -> &'static Progression {
+        &PROGRESSIONS[progression_index(id).unwrap()]
+    }
+
+    fn chord_names(id: &str, key_root: i32, scale: Scale) -> Vec<String> {
+        by_id(id).chords(key_root, scale).iter().map(KeyChord::name).collect()
+    }
+
+    #[test]
+    fn genres_and_richer_chords() {
+        assert_eq!(GENRES, ["Classic", "Hip hop", "Trap", "House", "R&B", "Lo-fi"]);
+        assert_eq!(PROGRESSIONS.len(), 39);
+        assert!(PROGRESSIONS.iter().all(|p| GENRES.contains(&p.genre)));
+        assert!(PROGRESSIONS.iter().all(|p| p.colours.is_empty() || p.colours.len() == p.degrees.len()));
+        let count = |genre: &str, minor: bool| PROGRESSIONS.iter().filter(|p| p.genre == genre && p.minor == minor).count();
+        assert_eq!((count("Classic", false), count("Classic", true)), (9, 8));
+        assert_eq!(count("Hip hop", false) + count("Hip hop", true), 5);
+        assert_eq!((count("Trap", false), count("Trap", true)), (0, 5));
+        assert_eq!(count("House", false) + count("House", true), 5);
+
+        assert_eq!(chord_names("hiphop-soul", 0, Scale::Major), ["Fmaj7", "Em7", "Dm7", "Cmaj7"]);
+        assert_eq!(chord_names("house-deep", 9, Scale::Minor), ["Am9", "Dm9", "Fmaj7", "Em7"]);
+        assert_eq!(chord_names("rnb-neo", 0, Scale::Major), ["Dm9", "G7", "Cmaj9", "Fmaj7"]);
+        assert_eq!(chord_names("rnb-velvet", 9, Scale::Minor), ["Dm7", "G7", "Cmaj7", "Fmaj7"]);
+        assert_eq!(chord_names("trap-step", 4, Scale::Phrygian), ["Em", "F"]);
+        assert_eq!(chord_names("trap-sad", 9, Scale::Minor), ["F", "G", "Am", "Am"]);
+        assert_eq!(by_id("hiphop-boombap").label(Scale::Minor), "Boom bap   i – iv");
+
+        let neo = by_id("rnb-neo").steps(0, Scale::Major);
+        assert_eq!(neo.notes(), [62, 67, 60, 65]);
+        assert_eq!((0..4).map(|i| neo.get(i).1).collect::<Vec<_>>(), [EXT_MIN7 | EXT_9, EXT_MIN7, EXT_MIN7 | EXT_9, EXT_MIN7]);
+        assert_eq!(by_id("pop").steps(0, Scale::Major).get(0), (60, 0));
+    }
+
+    #[test]
+    fn key_presses_carry_their_colour() {
+        let steps = by_id("rnb-neo").steps(0, Scale::Major);
+        let mut player = Player::default();
+        let mut out = Vec::new();
+        player.process(Some(&steps), &mut out, 1000, 1000.0, 600.0);
+        let events: Vec<KeyEvent> = out.iter().map(|t| t.event).collect();
+        assert_eq!(
+            events[..5],
+            [
+                KeyEvent::Colour { extensions: EXT_MIN7 | EXT_9 },
+                KeyEvent::Down { note: 62, velocity: 96 },
+                KeyEvent::Up { note: 62 },
+                KeyEvent::Colour { extensions: EXT_MIN7 },
+                KeyEvent::Down { note: 67, velocity: 96 },
+            ]
+        );
+    }
+
+    #[test]
+    fn the_clip_of_a_progression() {
+        let pitch_classes = |notes: &[ClipNote], start: f64| -> Vec<u8> {
+            let mut classes: Vec<u8> = notes.iter().filter(|n| n.start == start).map(|n| n.note % 12).collect();
+            classes.sort_unstable();
+            classes.dedup();
+            classes
+        };
+
+        // C major, voice-led, close, with a bass note.
+        let pop = by_id("pop").clip(&ChordSpec::default());
+        assert_eq!(pop.len(), 16, "four chords of three notes and a bass note");
+        assert_eq!(pitch_classes(&pop, 0.0), [0, 4, 7]);
+        assert_eq!(pitch_classes(&pop, 4.0), [2, 7, 11]);
+        assert_eq!(pitch_classes(&pop, 8.0), [0, 4, 9]);
+        assert_eq!(pitch_classes(&pop, 12.0), [0, 5, 9]);
+        assert!(pop.iter().all(|n| n.length == 4.0 && n.velocity == 96));
+        assert_eq!(pop.iter().filter(|n| n.start == 4.0).map(|n| n.note).collect::<Vec<_>>(), [43, 55, 59, 62]);
+
+        let settings = ChordSpec { key_root: 9, scale: Scale::Minor, bass: false, spread: crate::chord::Spread::Open, ..ChordSpec::default() };
+        let deep = by_id("house-deep").clip(&settings);
+        assert_eq!(deep.len(), 5 + 5 + 4 + 4, "two ninths and two sevenths");
+        assert_eq!(pitch_classes(&deep, 0.0), [0, 4, 7, 9, 11]);
+        assert_eq!(pitch_classes(&deep, 8.0), [0, 4, 5, 9]);
+
+        assert_eq!(by_id("pop").clip_name(7, Scale::Major), "Pop in G major");
+        assert_eq!(by_id("trap-step").clip_name(4, Scale::Phrygian), "Half step in E phrygian");
+        assert_eq!(by_id("lament").clip_name(9, Scale::HarmonicMinor), "Lament in A harmonic minor");
+    }
+
+    #[test]
+    fn the_midi_file() {
+        let bytes = midi_file(&by_id("pop").clip(&ChordSpec::default()), "Pop in C major");
+        assert_eq!(&bytes[..14], [b'M', b'T', b'h', b'd', 0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xe0]);
+        assert_eq!(&bytes[14..18], b"MTrk");
+        assert_eq!(u32::from_be_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]) as usize, bytes.len() - 22);
+        assert_eq!(&bytes[bytes.len() - 3..], [0xff, 0x2f, 0]);
+
+        // The same bytes as the plugin writes (tests/PosyTests.cpp has the same numbers).
+        let hash = bytes.iter().fold(2_166_136_261u32, |hash, &b| (hash ^ u32::from(b)).wrapping_mul(16_777_619));
+        assert_eq!((bytes.len(), hash), (184, 4_154_231_313));
     }
 }

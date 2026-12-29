@@ -41,9 +41,18 @@ public:
     /** Forgets all held keys and sounding notes without sending anything. */
     void reset();
 
-    /** Reads keys from `in` and writes chord notes (plus passed-through controllers) to `out`. */
+    /** What a playing progression adds to the chords from a point in the block on. */
+    struct ExtensionChange
+    {
+        int time = 0;              // sample offset within the block
+        unsigned extensions = 0;   // bitmask of Extension
+    };
+
+    /** Reads keys from `in` and writes chord notes (plus passed-through controllers) to `out`.
+        `changes` must be in time order; each takes effect ahead of the keys at its time. */
     void process (const juce::MidiBuffer& in, juce::MidiBuffer& out, int numSamples,
-                  double sampleRate, double bpm, const PerformSettings& settings);
+                  double sampleRate, double bpm, const PerformSettings& settings,
+                  const ExtensionChange* changes = nullptr, int numChanges = 0);
 
     //==============================================================================
     // Read by the editor. Written on the audio thread.
@@ -84,6 +93,7 @@ private:
     int numRoots = 0;
 
     unsigned keyswitchMask = 0;
+    unsigned progressionExtensions = 0;   // added by a playing progression
     std::array<int, 4> qualityStack {};   // held quality keyswitches, oldest first
     int numQualityHeld = 0;
 

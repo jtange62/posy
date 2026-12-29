@@ -3,7 +3,7 @@
 use crate::audio::{self, AudioOutput};
 use crate::chord::{chord_name, note_name, pitch_class_name, Quality, Scale, Spread, VoicingMode};
 use crate::engine::{ArpRate, Msg, Params};
-use crate::key::{chords_in_key, circle_place, circle_root, is_minor, progression_index, triad_name, Ring, Steps, Triad, PROGRESSIONS};
+use crate::key::{chords_in_key, circle_place, circle_root, is_minor, midi_file, progression_index, triad_name, Ring, Steps, Triad, GENRES, PROGRESSIONS};
 use crate::midi::{self, MidiInputs};
 use crate::performer::{keyswitch_index, ArpPattern, Display, KeyEvent, PlayMode, KEYSWITCH_HIGH, KEYSWITCH_LOW};
 use crate::presets::{self, Preset, Session};
@@ -13,7 +13,7 @@ use eframe::egui::{
 };
 use std::collections::HashMap;
 use std::f32::consts::TAU;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -115,6 +115,8 @@ pub struct PosyApp {
     sent_progression: Option<Steps>,
     /// The key held by pressing one of the chords-in-key buttons.
     chord_button_note: Option<u8>,
+    /// What the MIDI handle was asked to do this frame.
+    midi_action: Option<MidiAction>,
 
     mouse_note: Option<u8>,
     key_notes: HashMap<Key, u8>,
@@ -158,6 +160,7 @@ impl PosyApp {
             playing: false,
             sent_progression: None,
             chord_button_note: None,
+            midi_action: None,
             mouse_note: None,
             key_notes: HashMap::new(),
             key_pads: [false; 8],
@@ -725,6 +728,43 @@ impl PosyApp {
         }
     }
 
+    /// Writes the chosen progression, in the current key and voicing, as a MIDI
+    /// file in Documents / Posy / MIDI. A DAW names the clip after the file.
+    fn write_progression_midi(&self) -> Option<PathBuf> {
+        let progression = &PROGRESSIONS[self.progression?];
+        let spec = self.params.perform_settings().spec;
+        let name = progression.clip_name(spec.key_root, spec.scale);
+        let dir = crate::presets::midi_dir()?;
+        std::fs::create_dir_all(&dir).ok()?;
+        let path = dir.join(format!("{name}.mid"));
+        std::fs::write(&path, midi_file(&progression.clip(&spec), &name)).ok()?;
+        Some(path)
+    }
+
+    /// Hands the progression's MIDI file to the system to drag into a DAW, or shows it in its folder.
+    fn export_midi(&mut self, action: MidiAction, ctx: &egui::Context, frame: &eframe::Frame) {
+        let Some(path) = self.write_progression_midi() else {
+            self.say("Could not write the MIDI file");
+            return;
+        };
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+
+        match action {
+            MidiAction::Drag => {
+                // The system takes the mouse over from here until the drop.
+                ctx.stop_dragging();
+                match drag_out(frame, &path) {
+                    Ok(()) => self.say(format!("{name} is in Documents / Posy / MIDI")),
+                    Err(error) => self.say(format!("Could not start the drag: {error}")),
+                }
+            }
+            MidiAction::Reveal => {
+                reveal(&path);
+                self.say(format!("Saved {name}"));
+            }
+        }
+    }
+
     /// Keeps the audio thread's copy of the progression in step with the key and the choice here.
     fn sync_progression(&mut self) {
         // Major keys and minor keys have their own progressions.
@@ -880,13 +920,51 @@ impl PosyApp {
             }
         }
 
-        // The progression list and its play button.
+        // The progression list, by genre, with its MIDI handle and play button.
         let top = inner.top() + 52.0;
-        let labels: Vec<(Option<usize>, String)> = std::iter::once((None, "No progression".to_string()))
-            .chain(PROGRESSIONS.iter().enumerate().filter(|(_, p)| p.minor == is_minor(scale)).map(|(index, p)| (Some(index), p.label(scale))))
-            .collect();
-        let options: Vec<(Option<usize>, &str)> = labels.iter().map(|(index, label)| (*index, label.as_str())).collect();
-        combo(ui, Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width() - 40.0, 28.0)), "progression", &mut self.progression, &options);
+        let list = Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width() - 80.0, 28.0));
+        let selected = self.progression.map_or("No progression".to_string(), |index| PROGRESSIONS[index].label(scale));
+        let minor = is_minor(scale);
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(list), |ui| {
+            egui::ComboBox::from_id_salt("progression").width(list.width()).height(430.0).truncate().selected_text(selected).show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.progression, None, "No progression");
+                for genre in GENRES {
+                    ui.add_space(5.0);
+                    ui.label(egui::RichText::new(genre.to_uppercase()).font(bold(10.5)).color(MUTED));
+                    let mut listed = false;
+                    for (index, progression) in PROGRESSIONS.iter().enumerate().filter(|(_, p)| p.genre == genre && p.minor == minor) {
+                        ui.selectable_value(&mut self.progression, Some(index), progression.label(scale));
+                        listed = true;
+                    }
+                    if !listed {
+                        // Say why a genre is empty rather than leave it out.
+                        let note = if minor { "Major keys only" } else { "Minor keys only" };
+                        ui.label(egui::RichText::new(note).color(darker(MUTED, 0.25)));
+                    }
+                }
+            });
+        });
+
+        // Drag this into a DAW to drop the chords there as a MIDI clip; a click shows the file.
+        let handle = Rect::from_min_size(pos2(inner.right() - 74.0, top), vec2(34.0, 28.0));
+        let can_drag = self.progression.is_some();
+        let response = ui.interact(handle, ui.id().with("midi"), if can_drag { Sense::click_and_drag() } else { Sense::hover() });
+        let response = response.on_hover_text("Drag onto a track in your DAW to drop these chords there as a MIDI clip.\nClick to show the file.");
+        let response = if can_drag { response.on_hover_cursor(egui::CursorIcon::Grab) } else { response };
+        painter.rect_filled(handle, Rounding::same(7.0), if can_drag && response.hovered() { brighter(PAD, 0.1) } else { PAD });
+        let faded = darker(MUTED, 0.35);
+        for row in 0..2 {
+            for column in -1..=1 {
+                let dot = pos2(handle.center().x + column as f32 * 5.0, handle.top() + 7.0 + row as f32 * 4.5);
+                painter.circle_filled(dot, 1.2, if can_drag { TEAL } else { faded });
+            }
+        }
+        painter.text(pos2(handle.center().x, handle.top() + 20.5), Align2::CENTER_CENTER, "MIDI", bold(9.5), if can_drag { TEXT } else { faded });
+        if can_drag && response.drag_started() {
+            self.midi_action = Some(MidiAction::Drag);
+        } else if can_drag && response.clicked() {
+            self.midi_action = Some(MidiAction::Reveal);
+        }
 
         let play = Rect::from_min_size(pos2(inner.right() - 34.0, top), vec2(34.0, 28.0));
         let can_play = self.progression.is_some();
@@ -929,6 +1007,12 @@ impl PosyApp {
             let current = self.playing && display.progression_step == Some(index);
             painter.rect_filled(cell, Rounding::same(7.0), if current { GOLD } else { mix(PAD, TEAL, 0.38) });
             painter.text(cell.center(), Align2::CENTER_CENTER, chord.name(), bold(12.5), if current { BACKGROUND } else { TEXT });
+        }
+
+        if chords.len() <= per_row {
+            // Room under a single row to say what the MIDI handle is for.
+            let hint = "Drag MIDI onto a track to keep these chords";
+            painter.text(pos2(inner.center().x, top + 50.0), Align2::CENTER_CENTER, hint, regular(11.5), MUTED);
         }
     }
 
@@ -1040,9 +1124,10 @@ impl PosyApp {
         ctx.request_repaint();
 
         if self.frame == 3 {
-            // The "Pop" progression playing in C major, with sevenths.
-            self.params.ext_min7 = true;
-            self.progression = progression_index("pop");
+            // The "Deep" house progression playing in A minor.
+            self.params.key_root = 9;
+            self.params.scale = crate::chord::Scale::Minor;
+            self.progression = progression_index("house-deep");
             self.toggle_playing();
             if self.screenshot_dialog {
                 self.params.reverb = 0.6;
@@ -1081,7 +1166,7 @@ impl PosyApp {
 }
 
 impl eframe::App for PosyApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.frame += 1;
         self.handle_computer_keys(ctx);
 
@@ -1113,6 +1198,10 @@ impl eframe::App for PosyApp {
 
         self.dialogs(ctx);
         self.sync_progression();
+
+        if let Some(action) = self.midi_action.take() {
+            self.export_midi(action, ctx, frame);
+        }
 
         if self.sent_params != Some(self.params) {
             self.params = self.params.sanitised();
@@ -1148,6 +1237,51 @@ impl eframe::App for PosyApp {
 }
 
 // -------------------------------------------------------------------- helpers
+
+/// What the MIDI handle can do with the progression's file.
+#[derive(Clone, Copy)]
+enum MidiAction {
+    Drag,
+    Reveal,
+}
+
+/// Starts a system drag of a file out of the window, as if it were dragged from
+/// a folder. Returns once it has been dropped or the drag was called off.
+#[cfg(windows)]
+fn drag_out(frame: &eframe::Frame, path: &Path) -> Result<(), String> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn PostMessageW(window: isize, message: u32, wparam: usize, lparam: isize) -> i32;
+    }
+    const WM_LBUTTONUP: u32 = 0x0202;
+
+    let item = drag::DragItem::Files(vec![path.to_path_buf()]);
+    let result = drag::start_drag(frame, item, drag::Image::Raw(Vec::new()), |_, _| {}, drag::Options::default());
+
+    // The system swallowed the mouse button coming back up, so the window
+    // would go on thinking it is held. Tell it otherwise.
+    if let Ok(RawWindowHandle::Win32(window)) = frame.window_handle().map(|handle| handle.as_raw()) {
+        // SAFETY: posts a plain message to this app's own window.
+        unsafe { PostMessageW(window.hwnd.get(), WM_LBUTTONUP, 0, 0) };
+    }
+
+    result.map_err(|error| error.to_string())
+}
+
+#[cfg(not(windows))]
+fn drag_out(_frame: &eframe::Frame, _path: &Path) -> Result<(), String> {
+    Err("dragging out of the window is only available on Windows".into())
+}
+
+/// Shows a file in its folder.
+fn reveal(path: &Path) {
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer").arg("/select,").arg(path).spawn();
+    #[cfg(not(windows))]
+    let _ = path;
+}
 
 fn semitone_for_key(key: Key) -> Option<i32> {
     Some(match key {

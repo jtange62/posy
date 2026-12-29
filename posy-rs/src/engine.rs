@@ -174,7 +174,7 @@ impl Params {
             | (if self.ext_9 { EXT_9 } else { 0 })
     }
 
-    fn perform_settings(&self) -> PerformSettings {
+    pub fn perform_settings(&self) -> PerformSettings {
         PerformSettings {
             spec: ChordSpec {
                 root: 60,
@@ -513,5 +513,30 @@ mod progression_tests {
         assert_eq!(engine.display().chord, None);
         assert_eq!(engine.display().progression_step, None);
         assert!(left.iter().all(|s| s.abs() < 1.0e-3), "silent after stopping");
+    }
+
+    #[test]
+    fn a_progression_brings_its_sevenths_and_ninths() {
+        let mut engine = Engine::new(48_000.0);
+        engine.handle(Msg::Params(Params { key_lock: true, reverb: 0.0, chorus: 0.0, ..Params::default() }));
+        engine.handle(Msg::Tempo(240.0)); // one bar a second
+        let neo = &PROGRESSIONS[crate::key::progression_index("rnb-neo").unwrap()];
+        engine.handle(Msg::Progression(Some(neo.steps(0, Scale::Major))));
+
+        let (mut left, mut right) = (vec![0.0f32; 24_000], vec![0.0f32; 24_000]);
+        let mut chords = Vec::new();
+        for _ in 0..4 {
+            engine.process(&mut left, &mut right);
+            engine.process(&mut left, &mut right);
+            chords.push(engine.display().chord.map(|(root, mask)| crate::chord::chord_name(root, mask)).unwrap_or_default());
+        }
+        assert_eq!(chords, ["Dm9", "G7", "Cmaj9", "Fmaj7"]);
+
+        // Once it stops, keys played by hand are plain again.
+        engine.handle(Msg::Progression(None));
+        engine.process(&mut left, &mut right);
+        engine.handle(Msg::Key(KeyEvent::Down { note: 62, velocity: 100 }));
+        engine.process(&mut left, &mut right);
+        assert_eq!(engine.display().chord.map(|(root, mask)| crate::chord::chord_name(root, mask)).as_deref(), Some("Dm"));
     }
 }

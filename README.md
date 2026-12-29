@@ -44,6 +44,15 @@ The column on the right is about the key you are playing in.
   play button loops it, one chord to a bar, at the tempo; the bar being played is lit.
   Major and minor keys each have their own list. The chords go through the same chord
   engine as the keys, so the pads (m7, 9 ...), Strum and Arp all apply to them.
+- **Genres.** The list is grouped: Classic, Hip hop, Trap, House, R&B and Lo-fi. The
+  genre progressions bring their own sevenths and ninths (Dm9, G7, Cmaj9 ...), taken
+  from the key, so they sound right without holding a pad. Trap is listed for minor
+  keys only; for its half-step sound pick the Phrygian scale in the header.
+- **Drag out as MIDI.** Drag the MIDI handle next to the play button onto a track in
+  your DAW to drop the progression there as a clip: block chords, one bar each, in the
+  current key and voiced the way you hear them (voicing, spread, bass note and any pads
+  that are on). Clicking the handle shows the file instead. The files are kept in
+  `Documents/Posy/MIDI`, named after the progression and key.
 - **Keyboard dots.** With Key lock on, a dot marks each key that belongs to the key,
   coral for the home note.
 

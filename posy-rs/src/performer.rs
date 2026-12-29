@@ -82,6 +82,9 @@ pub enum KeyEvent {
     Up { note: u8 },
     /// Pad index: 0..3 = Maj, Min, Sus, Dim; 4..7 = 6, m7, M7, 9.
     Pad { index: usize, down: bool },
+    /// What a playing progression adds to the chords from here on (EXT_ bits).
+    /// The next key press picks it up; a chord that is already held is left as it is.
+    Colour { extensions: u32 },
     AllOff,
 }
 
@@ -145,6 +148,7 @@ pub struct Performer {
     roots: Vec<Root>,
     keyswitch_mask: u32,
     pad_mask: u32,
+    progression_extensions: u32,
     quality_stack: Vec<usize>,
 
     chord: Chord,
@@ -183,6 +187,7 @@ impl Performer {
             step_samples: 11025.0,
             roots: Vec::with_capacity(MAX_ROOTS),
             keyswitch_mask: 0,
+            progression_extensions: 0,
             pad_mask: 0,
             quality_stack: Vec::with_capacity(8),
             chord: Chord::default(),
@@ -280,6 +285,7 @@ impl Performer {
                     self.refresh(out, time, false);
                 }
             }
+            KeyEvent::Colour { extensions } => self.progression_extensions = extensions & 0xf,
             KeyEvent::AllOff => {
                 self.roots.clear();
                 self.keyswitch_mask = 0;
@@ -403,7 +409,7 @@ impl Performer {
 
     fn effective_extensions(&self) -> u32 {
         // Pads 4..7 line up with the EXT_ bits.
-        self.settings.spec.extensions | (((self.keyswitch_mask | self.pad_mask) >> 4) & 0xf)
+        self.settings.spec.extensions | (((self.keyswitch_mask | self.pad_mask) >> 4) & 0xf) | self.progression_extensions
     }
 
     fn refresh(&mut self, out: &mut Vec<Timed<NoteEvent>>, time: usize, retrigger: bool) {

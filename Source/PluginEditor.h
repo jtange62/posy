@@ -147,6 +147,28 @@ public:
     void paintButton (juce::Graphics&, bool over, bool down) override;
 };
 
+/** Drag it into a DAW to drop the chosen progression there as a MIDI clip. */
+class MidiDragHandle final : public juce::Component,
+                             public juce::SettableTooltipClient
+{
+public:
+    MidiDragHandle();
+
+    /** Asked for the MIDI file when a drag starts. An invalid file cancels the drag. */
+    std::function<juce::File()> onFileNeeded;
+
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseEnter (const juce::MouseEvent&) override  { repaint(); }
+    void mouseExit (const juce::MouseEvent&) override   { repaint(); }
+    void enablementChanged() override                   { repaint(); }
+
+private:
+    bool dragging = false;
+};
+
 /** The preset list. It can refresh itself just before it opens. */
 class PresetBox final : public juce::ComboBox
 {
@@ -174,6 +196,8 @@ public:
 
     /** Where your own presets are kept; Documents / Posy / Presets unless changed. */
     void setPresetFolder (const juce::File&);
+    /** Where progressions dragged out as MIDI are written (Documents / Posy / MIDI unless a test moves it). */
+    void setMidiFolder (const juce::File& folder)   { midiFolder = folder; }
     /** Sets a parameter from its plain value, as one edit the host can undo. */
     void setParameter (const char* paramId, float value);
     void openSaveDialog (const juce::String& suggestedName);
@@ -220,6 +244,9 @@ private:
     KeyChordStrip keyChords;
     juce::ComboBox progressionBox;
     PlayButton playButton;
+    MidiDragHandle midiDrag;
+    juce::File midiFolder;
+    juce::TooltipWindow tooltips { this, 500 };
     juce::StringArray stepNames;
     juce::String keyText;
     juce::Rectangle<int> keyPanel, progressionPanel, stepsArea;

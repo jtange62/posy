@@ -1,11 +1,13 @@
 // The key section: the chords that fit a key, where they sit on the circle of
-// fifths, a set of common progressions, and the player that steps through one.
+// fifths, a set of common progressions, the player that steps through one, and
+// the MIDI clip of one for dragging into a DAW.
 // No JUCE dependency, like the chord engine.
 #pragma once
 
 #include "ChordEngine.h"
 
 #include <array>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
@@ -28,8 +30,10 @@ struct KeyChord
     int root = 0;                // pitch class, 0 = C
     Triad triad = Triad::Major;
     int note = 60;               // the key to press for this chord
+    unsigned extensions = 0;     // Extension bits a progression adds (sevenths, ninths)
+    uint32_t intervals = 0;      // every interval in the chord, bit i = i semitones
 
-    std::string name() const     { return triadName (root, triad); }
+    std::string name() const;    // C, Dm, B°, Eb+ (UTF-8); with extensions Dm7, Cmaj9
     std::string numeral() const; // I, ii, vii°, III+ (UTF-8)
 };
 
@@ -66,13 +70,33 @@ struct Progression
 
     const char* id;              // stable name used when saving
     const char* name;
+    const char* genre;           // one of progressionGenres()
     bool minor;                  // whether it belongs to minor keys or major ones
     int numDegrees;
     int degrees[maxSteps];       // scale degrees, 0 = the tonic; one bar each
+    const char* colours;         // one character per bar: '7' adds the key's seventh,
+                                 // '9' its seventh and ninth; anything else, or none, a triad
 };
 
-/** The built-in progressions. */
+/** The built-in progressions, grouped by genre. */
 const std::vector<Progression>& progressions();
+
+/** The genres, in the order they are listed. */
+const std::vector<const char*>& progressionGenres();
+
+/** The Extension bits one bar of a progression adds to its chord. */
+unsigned progressionExtensions (const Progression&, int step);
+
+/** What a progression presses for one bar: a key, and what to add to its chord. */
+struct ProgressionStep
+{
+    int note = 60;
+    unsigned extensions = 0;
+};
+
+/** The keys a progression presses in a key. Writes up to Progression::maxSteps
+    steps and returns how many. Does not allocate. */
+int progressionSteps (const Progression&, int keyRoot, Scale, ProgressionStep* steps);
 
 /** The place of a progression in the list, or -1. */
 int progressionIndex (const std::string& id);
@@ -92,24 +116,49 @@ public:
         int time = 0;            // sample offset within the block
         int note = 60;
         bool down = false;
+        unsigned extensions = 0; // for a key going down: what to add to its chord
     };
 
     static constexpr double beatsPerStep = 4.0;
     static constexpr int maxEvents = 64;
 
-    /** Works out this block's key presses. `numNotes` is 0 when stopped.
+    /** Works out this block's key presses. `numSteps` is 0 when stopped.
         Returns how many events were written to `events` (room for maxEvents). */
-    int process (const int* notes, int numNotes, int numSamples, double sampleRate, double bpm, Event* events);
+    int process (const ProgressionStep* steps, int numSteps, int numSamples, double sampleRate, double bpm, Event* events);
 
     /** The step being played, or -1. */
     int step() const { return held >= 0 ? currentStep : -1; }
 
 private:
-    void press (int note, int time, Event* events, int& count);
+    void press (const ProgressionStep&, int time, Event* events, int& count);
 
     int held = -1;
+    unsigned heldExtensions = 0;
     int currentStep = 0;
     double position = 0.0;       // samples into the current step
 };
+
+//==============================================================================
+/** One note of a clip. Times are in beats (quarter notes) from the clip's start. */
+struct ClipNote
+{
+    double start = 0.0;
+    double length = 0.0;
+    int note = 60;
+    int velocity = 96;
+};
+
+/** major, minor, dorian ... */
+const char* scaleName (Scale);
+
+/** "Pop in G major" */
+std::string progressionClipName (const Progression&, int keyRoot, Scale);
+
+/** A progression as block chords, one bar each, voiced the way the chord engine
+    would voice them with these settings (the key comes from the settings too). */
+std::vector<ClipNote> progressionClip (const Progression&, const ChordSpec& settings);
+
+/** A standard MIDI file (one track, 480 ticks to the beat) holding the notes. */
+std::vector<uint8_t> midiFileBytes (const std::vector<ClipNote>&, const std::string& trackName);
 
 } // namespace posy

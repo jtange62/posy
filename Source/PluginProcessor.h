@@ -59,6 +59,11 @@ public:
     /** The bar of the progression being played, or -1. */
     int progressionStep() const           { return playingStep.load (std::memory_order_relaxed); }
 
+    /** Writes the chosen progression, in the current key and voicing, to a MIDI
+        file in `folder`, ready to be dragged into a DAW. Returns the file, or an
+        invalid one if there is no progression or it could not be written. */
+    juce::File writeProgressionMidi (const juce::File& folder) const;
+
     juce::AudioProcessorValueTreeState apvts;
     juce::MidiKeyboardState keyboardState;   // keys from the on-screen keyboard and from the host
     posy::Performer performer;

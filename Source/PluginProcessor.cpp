@@ -167,6 +167,26 @@ float PosyProcessor::param (const char* id) const
     return apvts.getRawParameterValue (id)->load (std::memory_order_relaxed);
 }
 
+juce::File PosyProcessor::writeProgressionMidi (const juce::File& folder) const
+{
+    const int chosen = progression();
+    const auto& all = posy::progressions();
+    if (chosen < 0 || chosen >= (int) all.size())
+        return {};
+
+    const auto spec = readPerformSettings().spec;
+    const auto name = posy::progressionClipName (all[(size_t) chosen], spec.keyRoot, spec.scale);
+    const auto bytes = posy::midiFileBytes (posy::progressionClip (all[(size_t) chosen], spec), name);
+
+    // The DAW names the clip after the file.
+    const auto file = folder.getChildFile (juce::File::createLegalFileName (juce::String (name) + ".mid"));
+
+    if (! folder.createDirectory().wasOk() || ! file.replaceWithData (bytes.data(), bytes.size()))
+        return {};
+
+    return file;
+}
+
 posy::PerformSettings PosyProcessor::readPerformSettings() const
 {
     const auto index = [this] (const char* id) { return juce::roundToInt (param (id)); };
@@ -287,27 +307,41 @@ void PosyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
             if (const auto hostBpm = position->getBpm())
                 bpm = juce::jlimit (20.0, 400.0, *hostBpm);
 
-    // A playing progression presses one key of the current key per bar.
+    // A playing progression presses one key of the current key per bar, and says
+    // what that bar adds to its chord (a seventh, a ninth).
+    posy::Performer::ExtensionChange extensionChanges[posy::ProgressionPlayer::maxEvents];
+    int numExtensionChanges = 0;
     {
-        int notes[posy::Progression::maxSteps];
-        int numNotes = 0;
+        posy::ProgressionStep steps[posy::Progression::maxSteps];
+        int numSteps = 0;
         const int chosen = chosenProgression.load (std::memory_order_relaxed);
         const auto& all = posy::progressions();
 
         if (progressionPlaying.load (std::memory_order_relaxed) && chosen >= 0 && chosen < (int) all.size())
-        {
-            const auto chords = posy::chordsInKey (juce::roundToInt (param (ids::keyRoot)), (posy::Scale) juce::roundToInt (param (ids::scale)));
-            for (int i = 0; i < all[(size_t) chosen].numDegrees; ++i)
-                notes[numNotes++] = chords[(size_t) (all[(size_t) chosen].degrees[i] % 7)].note;
-        }
+            numSteps = posy::progressionSteps (all[(size_t) chosen], juce::roundToInt (param (ids::keyRoot)),
+                                               (posy::Scale) juce::roundToInt (param (ids::scale)), steps);
 
         posy::ProgressionPlayer::Event events[posy::ProgressionPlayer::maxEvents];
-        const int numEvents = progressionPlayer.process (notes, numNotes, numSamples, getSampleRate(), bpm, events);
+        const int numEvents = progressionPlayer.process (steps, numSteps, numSamples, getSampleRate(), bpm, events);
 
         for (int i = 0; i < numEvents; ++i)
-            midi.addEvent (events[i].down ? juce::MidiMessage::noteOn (1, events[i].note, (juce::uint8) 96)
-                                          : juce::MidiMessage::noteOff (1, events[i].note),
-                           juce::jlimit (0, juce::jmax (0, numSamples - 1), events[i].time));
+        {
+            const int time = juce::jlimit (0, juce::jmax (0, numSamples - 1), events[i].time);
+
+            if (events[i].down)
+            {
+                extensionChanges[numExtensionChanges++] = { time, events[i].extensions };
+                midi.addEvent (juce::MidiMessage::noteOn (1, events[i].note, (juce::uint8) 96), time);
+            }
+            else
+            {
+                midi.addEvent (juce::MidiMessage::noteOff (1, events[i].note), time);
+            }
+        }
+
+        // Once it stops, keys played by hand are plain again.
+        if (numSteps == 0 && numEvents > 0)
+            extensionChanges[numExtensionChanges++] = { 0, 0u };
 
         playingStep.store (progressionPlayer.step(), std::memory_order_relaxed);
     }
@@ -317,7 +351,8 @@ void PosyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
 
     // Keys in, chord notes out.
     chordMidi.clear();
-    performer.process (midi, chordMidi, numSamples, getSampleRate(), bpm, readPerformSettings());
+    performer.process (midi, chordMidi, numSamples, getSampleRate(), bpm, readPerformSettings(),
+                       extensionChanges, numExtensionChanges);
 
     synthSettings.sound = juce::roundToInt (param (ids::sound));
     synthSettings.tone = param (ids::tone);
