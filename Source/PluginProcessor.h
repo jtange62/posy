@@ -54,6 +54,15 @@ public:
     /** Chooses a progression by its place in the list; -1 for none. It is kept in the saved state. */
     void setProgression (int index);
     int progression() const               { return chosenProgression.load (std::memory_order_relaxed); }
+    /** Holds one chord of a progression from the window: the key it presses and
+        what it adds to the chord. A playing progression stops. */
+    void auditionChord (int note, unsigned extensions);
+    void releaseAudition()                { audition.store (-1); }
+
+    /** How large the window was last, as a multiple of its natural size. It is kept in the saved state. */
+    void setEditorScale (float scale);
+    float editorScale() const;
+
     /** Chooses the rhythm the progression is played in, by its place in the list. It is kept in the saved state. */
     void setRhythm (int index);
     int rhythm() const                    { return chosenRhythm.load (std::memory_order_relaxed); }
@@ -83,7 +92,12 @@ private:
     std::atomic<int> chosenProgression { -1 }, playingStep { -1 }, chosenRhythm { 0 };
     std::atomic<bool> progressionPlaying { false }, waitingForHost { false };
     posy::ProgressionPlayer progressionPlayer;
-    bool followedHost = false;   // audio thread: the progression was last played along with the host
+    bool followedHost = false;
+
+    // A chord held from the window, as note | extensions << 8, or -1: what is
+    // wanted, and what the audio thread last acted on.
+    std::atomic<int> audition { -1 };
+    int auditioned = -1;   // audio thread: the progression was last played along with the host
 
     posy::SynthSettings synthSettings;
     juce::Synthesiser synth;

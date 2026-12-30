@@ -215,6 +215,9 @@ pub enum Msg {
     Progression(Option<Steps>),
     /// The rhythm the progression is played in, as a place in the list.
     Rhythm(usize),
+    /// Holds one chord of a progression from the window: the key it presses and
+    /// what it adds to the chord. `None` lets go. A playing progression stops.
+    Audition(Option<(u8, u32)>),
 }
 
 pub struct Engine {
@@ -225,6 +228,9 @@ pub struct Engine {
     progression: Option<Steps>,
     rhythm: usize,
     player: Player,
+    /// The chord the window wants held, and the one that is.
+    audition: Option<(u8, u32)>,
+    auditioned: Option<(u8, u32)>,
     synth: Synth,
     chorus: Chorus,
     delay: Delay,
@@ -252,6 +258,8 @@ impl Engine {
             progression: None,
             rhythm: 0,
             player: Player::default(),
+            audition: None,
+            auditioned: None,
             synth: Synth::new(sample_rate),
             chorus: Chorus::new(sample_rate),
             delay: Delay::new(sample_rate),
@@ -276,6 +284,12 @@ impl Engine {
             Msg::SustainPedal(down) => self.synth.set_sustain_pedal(down),
             Msg::Progression(steps) => self.progression = steps,
             Msg::Rhythm(index) => self.rhythm = index.min(RHYTHMS.len() - 1),
+            Msg::Audition(chord) => {
+                if chord.is_some() {
+                    self.progression = None;
+                }
+                self.audition = chord;
+            }
         }
     }
 
@@ -302,6 +316,30 @@ impl Engine {
 
         // The progression presses its keys after any that arrived from outside.
         self.player.process(self.progression.as_ref(), &RHYTHMS[self.rhythm], &mut self.keys, n, self.sample_rate as f64, self.tempo);
+
+        // A chord held from the window goes down after anything the progression let go of.
+        if self.audition != self.auditioned {
+            let mut events = [None; 4];
+            if let Some((note, _)) = self.auditioned {
+                events[0] = Some(KeyEvent::Up { note });
+                if self.audition.is_none() && self.player.step().is_none() {
+                    // Keys played by hand are plain again.
+                    events[1] = Some(KeyEvent::Colour { extensions: 0 });
+                }
+            }
+            if let Some((note, extensions)) = self.audition {
+                events[2] = Some(KeyEvent::Colour { extensions });
+                events[3] = Some(KeyEvent::Down { note, velocity: 96 });
+            }
+            let mut at = self.keys.iter().position(|key| key.time > 0).unwrap_or(self.keys.len());
+            for event in events.into_iter().flatten() {
+                if self.keys.len() < self.keys.capacity() {
+                    self.keys.insert(at, Timed { time: 0, event });
+                    at += 1;
+                }
+            }
+            self.auditioned = self.audition;
+        }
 
         // Keys in, chord notes out.
         self.notes.clear();
@@ -570,5 +608,51 @@ mod progression_tests {
         engine.handle(Msg::Key(KeyEvent::Down { note: 62, velocity: 100 }));
         engine.process(&mut left, &mut right);
         assert_eq!(engine.display().chord.map(|(root, mask)| crate::chord::chord_name(root, mask)).as_deref(), Some("Dm"));
+    }
+
+    #[test]
+    fn a_chord_of_the_progression_can_be_held_from_the_window() {
+        use crate::chord::{EXT_9, EXT_MIN7};
+        let mut engine = Engine::new(48_000.0);
+        engine.handle(Msg::Params(Params { key_lock: true, reverb: 0.0, chorus: 0.0, delay: 0.0, ..Params::default() }));
+        let neo = &PROGRESSIONS[crate::key::progression_index("rnb-neo").unwrap()];
+        let steps = neo.steps(0, Scale::Major);
+        let name = |engine: &Engine| engine.display().chord.map(|(root, mask)| crate::chord::chord_name(root, mask)).unwrap_or_default();
+        let (mut left, mut right) = (vec![0.0f32; 4_800], vec![0.0f32; 4_800]);
+
+        // Held on its own: the chord with its ninth, and audible.
+        engine.handle(Msg::Audition(Some(steps.get(2))));
+        engine.process(&mut left, &mut right);
+        assert_eq!(name(&engine), "Cmaj9");
+        assert!(left.iter().any(|s| s.abs() > 0.01));
+        engine.handle(Msg::Audition(None));
+        engine.process(&mut left, &mut right);
+        assert_eq!(engine.display().chord, None);
+
+        // Keys played by hand are plain again afterwards.
+        engine.handle(Msg::Key(KeyEvent::Down { note: 60, velocity: 100 }));
+        engine.process(&mut left, &mut right);
+        assert_eq!(name(&engine), "C");
+        engine.handle(Msg::Key(KeyEvent::Up { note: 60 }));
+        engine.process(&mut left, &mut right);
+
+        // Pressed while the progression plays that very chord: the progression stops and the chord stays down.
+        engine.handle(Msg::Progression(Some(steps)));
+        engine.process(&mut left, &mut right);
+        assert_eq!((name(&engine).as_str(), engine.display().progression_step), ("Dm9", Some(0)));
+        assert_eq!(steps.get(0), (62, EXT_MIN7 | EXT_9));
+        engine.handle(Msg::Audition(Some(steps.get(0))));
+        for _ in 0..3 {
+            engine.process(&mut left, &mut right);
+            assert_eq!((name(&engine).as_str(), engine.display().progression_step), ("Dm9", None));
+        }
+
+        // Straight on to another chord, then let go.
+        engine.handle(Msg::Audition(Some(steps.get(1))));
+        engine.process(&mut left, &mut right);
+        assert_eq!(name(&engine), "G7");
+        engine.handle(Msg::Audition(None));
+        engine.process(&mut left, &mut right);
+        assert_eq!(engine.display().chord, None);
     }
 }

@@ -38,12 +38,19 @@ The column on the right is about the key you are playing in.
 - **Progressions.** Pick one from the list to see it in the current key; its chords
   turn a brighter teal on the circle and get an outline among the chord buttons. The
   play button loops it, one chord to a bar, at the tempo (Space starts and stops it); the bar being played is lit.
+  Hold one of its chords under the list to hear it on its own, with its seventh or
+  ninth; that stops the progression if it is playing.
+  The HOLD button beside the play button plays the progression from its first chord
+  for as long as it is held down, and stops when you let go.
   Major and minor keys each have their own list. The chords go through the same chord
   engine as the keys, so the pads (m7, 9 ...), Strum and Arp all apply to them.
-- **Genres.** The list is grouped: Classic, Hip hop, Trap, House, R&B and Lo-fi. The
+- **Any size.** Drag an edge or corner of the window to make it larger or smaller, or maximise
+  it. Everything scales to fit, and the app opens at the size it had last.
+- **Genres.** The 137 progressions are grouped: Classic, Pop, Rock, Hip hop, Trap, Drill, House,
+  EDM, Synthwave, R&B, Lo-fi, Afrobeats, Latin, Gospel, Jazz and Cinematic. The
   genre progressions bring their own sevenths and ninths (Dm9, G7, Cmaj9 ...), taken
-  from the key, so they sound right without holding a pad. Trap is listed for minor
-  keys only; for its half-step sound pick the Phrygian scale in the header.
+  from the key, so they sound right without holding a pad. Trap and Drill are listed
+  for minor keys only; for the half-step sound pick the Phrygian scale in the header.
 - **Drag out as MIDI.** Drag the MIDI handle next to the play button onto a track in
   your DAW to drop the progression there as a clip: one bar a chord, struck in the chosen rhythm, in the
   current key and voiced the way you hear them (voicing, spread, bass note and any pads
@@ -85,6 +92,7 @@ in `Documents\Posy\session.json` and restores them at the next start.
 | `src/presets.rs` | Built-in presets, saving and loading |
 | `src/audio.rs`, `src/midi.rs` | Audio output (cpal) and MIDI input (midir) |
 | `src/ui.rs` | The window (egui) |
+| `build.rs` | Gives the Windows executable its icon (`../assets/posy.ico`) |
 
 ## Tests
 
@@ -92,4 +100,4 @@ in `Documents\Posy\session.json` and restores them at the next start.
 cargo test --release
 ```
 
-`posy --screenshot shot.png` opens the window, plays a chord, saves a picture and quits.
+`posy --screenshot shot.png` opens the window, plays a chord, saves a picture and quits. Add `--show-idle` for a picture of the window with nothing playing.

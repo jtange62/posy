@@ -617,6 +617,28 @@ void PlayButton::paintButton (juce::Graphics& g, bool over, bool down)
 }
 
 //==============================================================================
+void HoldButton::paintButton (juce::Graphics& g, bool over, bool down)
+{
+    const bool enabled = isEnabled();
+    const auto area = getLocalBounds().toFloat();
+
+    g.setColour (down ? colours::coral : over && enabled ? colours::pad.brighter (0.1f) : colours::pad);
+    g.fillRoundedRectangle (area.reduced (0.5f), 7.0f);
+
+    // A small play triangle, and what to do with it.
+    const auto faded = colours::muted.darker (0.35f);
+    const juce::Point<float> tip (area.getCentreX(), 9.5f);
+    juce::Path triangle;
+    triangle.addTriangle (tip.x - 3.0f, tip.y - 4.5f, tip.x - 3.0f, tip.y + 4.5f, tip.x + 4.5f, tip.y);
+    g.setColour (down ? colours::background : enabled ? colours::teal : faded);
+    g.fillPath (triangle);
+
+    g.setColour (down ? colours::background : enabled ? colours::text : faded);
+    g.setFont (font (9.5f, true));
+    g.drawText ("HOLD", getLocalBounds().withTrimmedTop (14), juce::Justification::centred, false);
+}
+
+//==============================================================================
 MidiDragHandle::MidiDragHandle()
 {
     setMouseCursor (juce::MouseCursor::DraggingHandCursor);
@@ -782,6 +804,20 @@ PosyEditor::PosyEditor (PosyProcessor& p)
         processor.setProgressionPlaying (shouldPlay);
     };
 
+    // Hold to play: the progression plays from its first chord while this is down.
+    holdButton.setComponentID ("progressionHold");
+    holdButton.setTooltip ("Hold to play the progression. Let go to stop.");
+    holdButton.onStateChange = [this]
+    {
+        if (const bool down = holdButton.isDown(); down != holdDown)
+        {
+            holdDown = down;
+            if (down)
+                setParameter (ids::keyLock, 1.0f);  // a progression is its key's own chords
+            processor.setProgressionPlaying (down);
+        }
+    };
+
     // The rhythm the progression is played in, by group.
     rhythmBox.setComponentID ("rhythmList");
     {
@@ -802,7 +838,7 @@ PosyEditor::PosyEditor (PosyProcessor& p)
     midiFolder = posy::userMidiFolder();
     midiDrag.onFileNeeded = [this] { return processor.writeProgressionMidi (midiFolder); };
 
-    for (auto* component : std::initializer_list<juce::Component*> { &circle, &keyChords, &progressionBox, &playButton, &midiDrag })
+    for (auto* component : std::initializer_list<juce::Component*> { &circle, &keyChords, &progressionBox, &playButton, &holdButton, &midiDrag })
         addAndMakeVisible (component);
 
     const std::pair<juce::ToggleButton*, const char*> toggles[] = {
@@ -894,14 +930,95 @@ PosyEditor::PosyEditor (PosyProcessor& p)
     // Children created before the look-and-feel was set need to pick it up.
     sendLookAndFeelChange();
 
-    setSize (editorWidth, editorHeight);
+    // The window can be dragged larger or smaller, keeping its shape; it opens at the size it had last.
+    // (Read first: setting the limits resizes the window, which stores a new size.)
+    const float scale = processor.editorScale();
+    setResizable (true, true);
+    setResizeLimits (editorWidth * 3 / 5, editorHeight * 3 / 5, editorWidth * 2, editorHeight * 2);
+    getConstrainer()->setFixedAspectRatio ((double) editorWidth / (double) editorHeight);
+    setSize (juce::roundToInt ((float) editorWidth * scale), juce::roundToInt ((float) editorHeight * scale));
     timerCallback();
     startTimerHz (30);
 }
 
+//==============================================================================
+// The chords of the chosen progression: hold one to hear it.
+juce::Rectangle<float> PosyEditor::stepCell (int index) const
+{
+    const int count = juce::jmax (1, stepNames.size());
+    const int perRow = count <= 6 ? count : (count + 1) / 2;
+    const float gap = 4.0f;
+    const float width = ((float) stepsArea.getWidth() - (float) (perRow - 1) * gap) / (float) perRow;
+    const bool twoRows = count > perRow;
+    const float height = twoRows ? 18.0f : 30.0f;
+    const float top = (float) stepsArea.getY() + (twoRows ? 0.0f : ((float) stepsArea.getHeight() - height) * 0.5f);
+
+    return { (float) stepsArea.getX() + (float) (index % perRow) * (width + gap),
+             top + (float) (index / perRow) * (height + 4.0f), width, height };
+}
+
+int PosyEditor::stepAt (juce::Point<float> point) const
+{
+    for (int i = 0; i < stepNames.size(); ++i)
+        if (stepCell (i).contains (point))
+            return i;
+    return -1;
+}
+
+void PosyEditor::pressStep (int index)
+{
+    releaseStep();
+
+    if (index < 0 || index >= (int) stepKeys.size())
+        return;
+
+    // A progression is its key's own chords.
+    setParameter (ids::keyLock, 1.0f);
+    heldStep = index;
+    processor.auditionChord (stepKeys[(size_t) index].note, stepKeys[(size_t) index].extensions);
+    repaintArea (progressionPanel);
+}
+
+void PosyEditor::releaseStep()
+{
+    if (std::exchange (heldStep, -1) >= 0)
+    {
+        processor.releaseAudition();
+        repaintArea (progressionPanel);
+    }
+}
+
+void PosyEditor::setHoveredStep (int index)
+{
+    if (index != hoveredStep)
+    {
+        hoveredStep = index;
+        setMouseCursor (index >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+        repaintArea (progressionPanel);
+    }
+}
+
+void PosyEditor::repaintArea (juce::Rectangle<int> area)
+{
+    repaint (area.toFloat().transformedBy (layout).getSmallestIntegerContainer().expanded (1));
+}
+
+juce::Point<float> PosyEditor::inLayout (juce::Point<float> inWindow) const
+{
+    return inWindow.transformedBy (layout.inverted());
+}
+
+void PosyEditor::mouseDown (const juce::MouseEvent& event)  { pressStep (stepAt (inLayout (event.position))); }
+void PosyEditor::mouseUp (const juce::MouseEvent&)          { releaseStep(); }
+void PosyEditor::mouseMove (const juce::MouseEvent& event)  { setHoveredStep (stepAt (inLayout (event.position))); }
+void PosyEditor::mouseExit (const juce::MouseEvent&)        { setHoveredStep (-1); }
+
 PosyEditor::~PosyEditor()
 {
     stopTimer();
+    releaseStep();
+    if (holdDown)
+        processor.setProgressionPlaying (false);
     dialog.deleteAndZero();
     setLookAndFeel (nullptr);
 }
@@ -990,18 +1107,27 @@ void PosyEditor::updateKeySection (uint32_t chordBits, bool chordChanged)
 
         progressionBox.setSelectedId (chosen >= 0 ? chosen + 2 : 1, juce::dontSendNotification);
         playButton.setEnabled (chosen >= 0);
+        holdButton.setEnabled (chosen >= 0);
         midiDrag.setEnabled (chosen >= 0);
         circle.setKey (keyRoot, scale, chosen);
         keyChords.setKey (keyRoot, scale, chosen);
 
+        releaseStep();
         stepNames.clear();
+        stepKeys.clear();
         if (chosen >= 0)
+        {
             for (const auto& chord : posy::progressionChords (all[(size_t) chosen], keyRoot, scale))
                 stepNames.add (utf8 (chord.name()));
 
+            posy::ProgressionStep keys[posy::Progression::maxSteps];
+            const int count = posy::progressionSteps (all[(size_t) chosen], keyRoot, scale, keys);
+            stepKeys.assign (keys, keys + count);
+        }
+
         keyText = juce::String (posy::pitchClassName (keyRoot)) + " " + scaleBox.getItemText (scaleIndex).toLowerCase();
-        repaint (keyPanel);
-        repaint (progressionPanel);
+        repaintArea (keyPanel);
+        repaintArea (progressionPanel);
     }
 
     if (keyChanged || keyLock != lastKeyLock)
@@ -1011,7 +1137,7 @@ void PosyEditor::updateKeySection (uint32_t chordBits, bool chordChanged)
     if (firstUpdate || rhythm != lastRhythm)
     {
         rhythmBox.setSelectedId (rhythm + 1, juce::dontSendNotification);
-        repaint (progressionPanel);
+        repaintArea (progressionPanel);
     }
     lastRhythm = rhythm;
 
@@ -1019,7 +1145,7 @@ void PosyEditor::updateKeySection (uint32_t chordBits, bool chordChanged)
     {
         playButton.setToggleState (playing, juce::dontSendNotification);
         playButton.setWaiting (waiting);
-        repaint (progressionPanel);
+        repaintArea (progressionPanel);
     }
 
     if (chordChanged)
@@ -1237,7 +1363,7 @@ void PosyEditor::say (const juce::String& message)
 {
     statusText = message;
     statusTime = juce::Time::getMillisecondCounter();
-    repaint (statusArea);
+    repaintArea (statusArea);
 }
 
 //==============================================================================
@@ -1277,7 +1403,7 @@ void PosyEditor::timerCallback()
         keyboard.setKeyswitchesShown (keyswitchesOn);
         for (auto* pad : pads)
             pad->setHintVisible (keyswitchesOn);
-        repaint (chordPanel);
+        repaintArea (chordPanel);
     }
 
     const bool chordChanged = firstUpdate || chordBits != lastChord;
@@ -1300,7 +1426,7 @@ void PosyEditor::timerCallback()
         notesText = names.joinIntoString ("  ");
 
         keyboard.setSounding (low, high);
-        repaint (chordPanel);
+        repaintArea (chordPanel);
     }
 
     if (firstUpdate || keyswitches != lastKeyswitches)
@@ -1316,7 +1442,7 @@ void PosyEditor::timerCallback()
     if (statusText.isNotEmpty() && juce::Time::getMillisecondCounter() - statusTime > 6000)
     {
         statusText.clear();
-        repaint (statusArea);
+        repaintArea (statusArea);
     }
 
     firstUpdate = false;
@@ -1325,6 +1451,7 @@ void PosyEditor::timerCallback()
 void PosyEditor::paint (juce::Graphics& g)
 {
     g.fillAll (colours::background);
+    g.addTransform (layout);
 
     // Header
     g.setColour (colours::text);
@@ -1382,23 +1509,17 @@ void PosyEditor::paint (juce::Graphics& g)
     }
     else
     {
-        const int count = stepNames.size();
-        const int perRow = count <= 6 ? count : (count + 1) / 2;
-        const float gap = 4.0f;
-        const float width = ((float) stepsArea.getWidth() - (float) (perRow - 1) * gap) / (float) perRow;
-
         // One row of full-height chips, or two shorter rows for the long progressions.
-        const bool twoRows = count > perRow;
-        const float height = twoRows ? 18.0f : 30.0f;
-        const float top = (float) stepsArea.getY() + (twoRows ? 0.0f : ((float) stepsArea.getHeight() - height) * 0.5f);
+        // Hold one to hear it.
+        const bool twoRows = stepCell (0).getHeight() < 30.0f;
+        const auto plain = colours::pad.interpolatedWith (colours::teal, 0.38f);
 
-        for (int i = 0; i < count; ++i)
+        for (int i = 0; i < stepNames.size(); ++i)
         {
-            const juce::Rectangle<float> cell ((float) stepsArea.getX() + (float) (i % perRow) * (width + gap),
-                                               top + (float) (i / perRow) * (height + 4.0f), width, height);
-            const bool current = lastPlaying && i == lastStep;
+            const auto cell = stepCell (i);
+            const bool current = heldStep >= 0 ? i == heldStep : lastPlaying && i == lastStep;
 
-            g.setColour (current ? colours::gold : colours::pad.interpolatedWith (colours::teal, 0.38f));
+            g.setColour (current ? colours::gold : i == hoveredStep ? plain.brighter (0.12f) : plain);
             g.fillRoundedRectangle (cell, twoRows ? 5.0f : 7.0f);
             g.setColour (current ? colours::background : colours::text);
             g.setFont (font (twoRows ? 11.5f : 12.5f, true));
@@ -1463,7 +1584,20 @@ void PosyEditor::paint (juce::Graphics& g)
 
 void PosyEditor::resized()
 {
-    auto area = getLocalBounds();
+    // Everything is laid out at the natural size and scaled to fit the window, in the middle of it.
+    const float scale = juce::jmin ((float) getWidth() / (float) editorWidth, (float) getHeight() / (float) editorHeight);
+    if (scale <= 0.0f)
+        return;
+
+    layout = juce::AffineTransform::scale (scale).translated (((float) getWidth() - (float) editorWidth * scale) * 0.5f,
+                                                              ((float) getHeight() - (float) editorHeight * scale) * 0.5f);
+    for (auto* child : getChildren())
+        if (child != resizableCorner.get() && child != &tooltips)
+            child->setTransform (layout);
+
+    processor.setEditorScale (scale);
+
+    auto area = juce::Rectangle<int> (editorWidth, editorHeight);
 
     auto header = area.removeFromTop (60).reduced (16, 14);
     scaleBox.setBounds (header.removeFromRight (150));
@@ -1511,10 +1645,12 @@ void PosyEditor::resized()
         keyChords.setBounds (inner.removeFromTop (42));
         inner.removeFromTop (8);
         auto row = inner.removeFromTop (28);
-        playButton.setBounds (row.removeFromRight (34));
-        row.removeFromRight (6);
-        midiDrag.setBounds (row.removeFromRight (34));
-        row.removeFromRight (6);
+        playButton.setBounds (row.removeFromRight (32));
+        row.removeFromRight (4);
+        holdButton.setBounds (row.removeFromRight (32));
+        row.removeFromRight (4);
+        midiDrag.setBounds (row.removeFromRight (32));
+        row.removeFromRight (4);
         progressionBox.setBounds (row);
         inner.removeFromTop (6);
         auto rhythmRow = inner.removeFromTop (28);

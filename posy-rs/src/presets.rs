@@ -241,6 +241,9 @@ pub struct Session {
     /// The id of the rhythm the progression is played in.
     #[serde(default)]
     pub rhythm: Option<String>,
+    /// The window's size when it was last open.
+    #[serde(default)]
+    pub window: Option<[f32; 2]>,
 }
 
 fn default_tempo() -> f64 {
@@ -338,7 +341,7 @@ mod tests {
         let path = dir.join("Posy").join("session.json");
         assert!(load_session_from(&path).is_none());
 
-        let session = Session { params: factory()[4].params, preset: Some("Glass Arp".into()), preset_is_user: false, tempo: 96.0, progression: Some("pop".into()), rhythm: Some("offbeats".into()) };
+        let session = Session { params: factory()[4].params, preset: Some("Glass Arp".into()), preset_is_user: false, tempo: 96.0, progression: Some("pop".into()), rhythm: Some("offbeats".into()), window: Some([1500.0, 745.0]) };
         save_session_to(&path, &session).unwrap();
         assert_eq!(load_session_from(&path), Some(session));
         let _ = fs::remove_dir_all(&dir);

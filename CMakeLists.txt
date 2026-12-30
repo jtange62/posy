@@ -17,6 +17,7 @@ FetchContent_MakeAvailable(JUCE)
 juce_add_plugin(Posy
     PRODUCT_NAME "Posy"
     COMPANY_NAME "Posy Audio"
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/assets/posy-icon.png"
     PLUGIN_MANUFACTURER_CODE Posy
     PLUGIN_CODE Psy1
     FORMATS VST3 Standalone

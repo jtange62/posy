@@ -152,6 +152,14 @@ private:
     bool waiting = false;
 };
 
+/** Plays the progression for as long as it is held down. */
+class HoldButton final : public juce::Button
+{
+public:
+    HoldButton() : juce::Button ("Hold") {}
+    void paintButton (juce::Graphics&, bool over, bool down) override;
+};
+
 /** Drag it into a DAW to drop the chosen progression there as a MIDI clip. */
 class MidiDragHandle final : public juce::Component,
                              public juce::SettableTooltipClient
@@ -203,6 +211,17 @@ public:
     void setPresetFolder (const juce::File&);
     /** Where progressions dragged out as MIDI are written (Documents / Posy / MIDI unless a test moves it). */
     void setMidiFolder (const juce::File& folder)   { midiFolder = folder; }
+
+    /** Holds one of the chosen progression's chords, by its place, as pressing it
+        with the mouse does; releaseStep lets go. A playing progression stops. */
+    void pressStep (int index);
+    void releaseStep();
+    int numSteps() const                            { return (int) stepKeys.size(); }
+
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
     /** Sets a parameter from its plain value, as one edit the host can undo. */
     void setParameter (const char* paramId, float value);
     void openSaveDialog (const juce::String& suggestedName);
@@ -249,12 +268,24 @@ private:
     KeyChordStrip keyChords;
     juce::ComboBox progressionBox, rhythmBox;
     PlayButton playButton;
+    HoldButton holdButton;
+    bool holdDown = false;
     MidiDragHandle midiDrag;
     juce::File midiFolder;
     juce::TooltipWindow tooltips { this, 500 };
     juce::StringArray stepNames;
+    std::vector<posy::ProgressionStep> stepKeys;   // the key each of those chords is played with
+    int heldStep = -1, hoveredStep = -1;
+    juce::Rectangle<float> stepCell (int index) const;
+    int stepAt (juce::Point<float>) const;
+    void setHoveredStep (int index);
     juce::String keyText;
     juce::Rectangle<int> keyPanel, progressionPanel, stepsArea, rhythmArea;
+
+    // Everything is laid out at the natural size, then scaled to fit the window by this.
+    juce::AffineTransform layout;
+    void repaintArea (juce::Rectangle<int> area);
+    juce::Point<float> inLayout (juce::Point<float> inWindow) const;
     int lastKeyRoot = -1, lastScale = -1, lastProgression = -2, lastStep = -2, lastRhythm = -1;
     bool lastPlaying = false, lastWaiting = false, lastKeyLock = false;
 
