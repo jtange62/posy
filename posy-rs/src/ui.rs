@@ -121,6 +121,8 @@ pub struct PosyApp {
     sent_rhythm: usize,
     /// Whether the hold-to-play button is down.
     hold_down: bool,
+    /// Space: a tap starts or stops the progression, holding it plays only while it is down.
+    space: SpaceKey,
     /// The window's size, kept for the next time the app opens.
     window_size: Option<[f32; 2]>,
     /// The chord held by pressing one of the progression's chords: its place, its key and what it adds.
@@ -176,6 +178,7 @@ impl PosyApp {
             rhythm: 0,
             sent_rhythm: 0,
             hold_down: false,
+            space: SpaceKey::default(),
             window_size: None,
             audition: None,
             chord_button_note: None,
@@ -309,6 +312,10 @@ impl PosyApp {
                 self.send(Msg::Key(KeyEvent::Pad { index, down: false }));
             }
         }
+        // Space held when the window lost the keyboard: its release will not arrive.
+        if self.space.let_go() {
+            self.playing = false;
+        }
     }
 
     /// Computer keyboard: A to L and the row above play notes, 1 to 8 hold the pads, Z and X shift octave.
@@ -336,6 +343,9 @@ impl PosyApp {
                         self.send(Msg::Key(KeyEvent::Pad { index, down: false }));
                     }
                 }
+                if key == Key::Space && self.space.release(Instant::now()) {
+                    self.playing = false;
+                }
                 continue;
             }
 
@@ -351,7 +361,17 @@ impl PosyApp {
                 self.key_pads[index] = true;
                 self.send(Msg::Key(KeyEvent::Pad { index, down: true }));
             } else if key == Key::Space {
-                self.toggle_playing();
+                // The mouse comes first: Space does nothing while it holds HOLD or one of the chords.
+                if !self.hold_down && self.audition.is_none() {
+                    if self.space.press(self.playing, Instant::now()) {
+                        self.toggle_playing();
+                        if !self.playing {
+                            self.space = SpaceKey::default(); // no progression to play
+                        }
+                    } else {
+                        self.playing = false;
+                    }
+                }
             } else if key == Key::Z {
                 self.octave = (self.octave - 1).max(-2);
             } else if key == Key::X {
@@ -1007,7 +1027,7 @@ impl PosyApp {
         let can_play = self.progression.is_some();
         let hold = Rect::from_min_size(pos2(inner.right() - 68.0, top), vec2(32.0, 28.0));
         let response = ui.interact(hold, ui.id().with("hold"), if can_play { Sense::click_and_drag() } else { Sense::hover() });
-        let response = response.on_hover_text("Hold to play the progression. Let go to stop.");
+        let response = response.on_hover_text("Hold to play the progression. Let go to stop.\nHolding Space does the same; a tap of Space starts or stops it.");
         let down = can_play && response.is_pointer_button_down_on();
         if down != self.hold_down {
             self.hold_down = down;
@@ -1017,6 +1037,8 @@ impl PosyApp {
                 self.playing = false;
             }
         }
+        // Lit while it is held, by the mouse or by Space.
+        let down = down || (self.playing && self.space.holding(Instant::now()));
         let fill = if down { CORAL } else { PAD };
         painter.rect_filled(hold, Rounding::same(7.0), if can_play && !down && response.hovered() { brighter(fill, 0.1) } else { fill });
         let faded = darker(MUTED, 0.35);
@@ -1544,6 +1566,41 @@ fn panel(painter: &egui::Painter, rect: Rect, title: Option<&str>) {
     }
 }
 
+/// How long Space must stay down to count as holding it, not tapping it.
+const SPACE_HOLD: Duration = Duration::from_millis(300);
+
+/// What Space does to the progression. A tap starts it, or stops it if it is playing, as the play
+/// button does. Kept down for longer than a tap, it plays only while it is down, as HOLD does.
+#[derive(Default)]
+struct SpaceKey {
+    /// When the press that started the progression went down.
+    started: Option<Instant>,
+}
+
+impl SpaceKey {
+    /// Space went down. Returns whether the progression should now play.
+    fn press(&mut self, playing: bool, now: Instant) -> bool {
+        self.started = (!playing).then_some(now);
+        !playing
+    }
+
+    /// Space came up. Returns whether that stops the progression: it does when this press
+    /// started it and was held, not tapped.
+    fn release(&mut self, now: Instant) -> bool {
+        self.started.take().is_some_and(|start| now.duration_since(start) >= SPACE_HOLD)
+    }
+
+    /// Whether Space is being held, having started the progression.
+    fn holding(&self, now: Instant) -> bool {
+        self.started.is_some_and(|start| now.duration_since(start) >= SPACE_HOLD)
+    }
+
+    /// Forgets a press whose release will not arrive. Returns whether that stops the progression.
+    fn let_go(&mut self) -> bool {
+        self.started.take().is_some()
+    }
+}
+
 /// A small modal-style window in the middle of the screen.
 fn dialog_window(ctx: &egui::Context, title: &str, contents: impl FnOnce(&mut egui::Ui)) {
     egui::Window::new(title)
@@ -1691,5 +1748,44 @@ fn knob(
         painter.text(caption_pos, Align2::CENTER_CENTER, format(*value), regular(12.0), TEXT);
     } else {
         painter.text(caption_pos, Align2::CENTER_CENTER, label, regular(12.0), MUTED);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tap_of_space_starts_and_stops() {
+        let mut space = SpaceKey::default();
+        let start = Instant::now();
+        assert!(space.press(false, start), "a press starts the progression");
+        assert!(!space.holding(start + Duration::from_millis(100)));
+        assert!(!space.release(start + Duration::from_millis(100)), "a tap leaves it playing");
+
+        let again = start + Duration::from_secs(2);
+        assert!(!space.press(true, again), "a press while it plays stops it");
+        assert!(!space.release(again + Duration::from_secs(1)), "and letting go changes nothing, however long");
+    }
+
+    #[test]
+    fn holding_space_plays_only_while_it_is_down() {
+        let mut space = SpaceKey::default();
+        let start = Instant::now();
+        assert!(space.press(false, start));
+        assert!(space.holding(start + SPACE_HOLD));
+        assert!(space.release(start + Duration::from_secs(3)), "letting go after a hold stops it");
+        assert!(!space.holding(start + Duration::from_secs(4)));
+        assert!(!space.release(start + Duration::from_secs(4)), "a second release does nothing");
+    }
+
+    #[test]
+    fn space_lost_with_the_window_stops_what_it_started() {
+        let mut space = SpaceKey::default();
+        assert!(!space.let_go(), "nothing to stop when Space is not down");
+        space.press(false, Instant::now());
+        assert!(space.let_go(), "a press that started it is stopped, tap or not");
+        space.press(true, Instant::now());
+        assert!(!space.let_go(), "a press that stopped it has nothing left to stop");
     }
 }
