@@ -88,6 +88,7 @@ in `Documents\Posy\session.json` and restores them at the next start.
 | `src/presets.rs` | Built-in presets, saving and loading |
 | `src/audio.rs`, `src/midi.rs` | Audio output (cpal) and MIDI input (midir) |
 | `src/ui.rs` | The window (egui) |
+| `build.rs` | Gives the Windows executable its icon (`../assets/posy.ico`) |
 
 ## Tests
 

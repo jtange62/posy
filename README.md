@@ -107,6 +107,15 @@ a short path (for example `-B C:\b\posy`): JUCE's file paths are long.
 The plugin is built to `build\Posy_artefacts\Release\VST3\Posy.vst3`. Copy that
 folder to `C:\Program Files\Common Files\VST3` and rescan plugins in your DAW.
 
+### Icon
+
+The icon in `assets/` (a PNG for the plugin's standalone app, a PNG and an `.ico` for the
+Rust app) is drawn by a script, so it can be changed and redrawn:
+
+```
+node tools/make-icon.js
+```
+
 ## Tests
 
 ```powershell

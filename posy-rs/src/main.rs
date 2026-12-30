@@ -35,9 +35,13 @@ fn main() -> eframe::Result {
         }
     }
 
+    // The window's own icon (title bar and taskbar); the executable's is added by build.rs.
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/posy-icon-256.png")).expect("the icon is a PNG");
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Posy")
+            .with_icon(icon)
             .with_inner_size(ui::WINDOW_SIZE)
             .with_resizable(false),
         ..Default::default()
