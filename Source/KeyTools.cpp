@@ -30,9 +30,12 @@ namespace
     const char* const classic = "Classic";
     const char* const hipHop  = "Hip hop";
     const char* const trap    = "Trap";
+    const char* const drill   = "Drill";
     const char* const house   = "House";
     const char* const rnb     = "R&B";
     const char* const lofi    = "Lo-fi";
+    const char* const afro    = "Afrobeats";
+    const char* const jazz    = "Jazz";
 
     // The groups the rhythms are listed in.
     const char* const simpleRhythms = "Simple";
@@ -169,57 +172,98 @@ const std::vector<Progression>& progressions()
 {
     // Keep in step with PROGRESSIONS in posy-rs/src/key.rs.
     static const std::vector<Progression> all {
-        { "pop",            "Pop",                classic, false,  4, { 0, 4, 5, 3 }, "" },
-        { "fifties",        "Fifties",            classic, false,  4, { 0, 5, 3, 4 }, "" },
-        { "rock",           "Three chord",        classic, false,  4, { 0, 3, 4, 3 }, "" },
-        { "ballad",         "Ballad",             classic, false,  4, { 5, 3, 0, 4 }, "" },
-        { "jazz",           "Jazz",               classic, false,  4, { 1, 4, 0, 0 }, "" },
-        { "turnaround",     "Turnaround",         classic, false,  4, { 0, 5, 1, 4 }, "" },
-        { "rising",         "Rising",             classic, false,  4, { 3, 4, 2, 5 }, "" },
-        { "canon",          "Canon",              classic, false,  8, { 0, 4, 5, 2, 3, 0, 3, 4 }, "" },
-        { "blues",          "12-bar blues",       classic, false, 12, { 0, 0, 0, 0, 3, 3, 0, 0, 4, 3, 0, 4 }, "" },
-        { "epic",           "Epic",               classic, true,   4, { 0, 5, 2, 6 }, "" },
-        { "descent",        "Descent",            classic, true,   4, { 0, 6, 5, 4 }, "" },
-        { "minor-three",    "Three chord",        classic, true,   4, { 0, 3, 4, 0 }, "" },
-        { "minor-jazz",     "Jazz",               classic, true,   4, { 1, 4, 0, 0 }, "" },
-        { "drive",          "Drive",              classic, true,   4, { 0, 6, 5, 6 }, "" },
-        { "lift",           "Lift",               classic, true,   4, { 0, 3, 6, 2 }, "" },
-        { "lament",         "Lament",             classic, true,   4, { 0, 5, 3, 4 }, "" },
-        { "minor-blues",    "12-bar minor blues", classic, true,  12, { 0, 0, 0, 0, 3, 3, 0, 0, 5, 4, 0, 0 }, "" },
+        { "pop",                "Pop",                classic, false,  4, { 0, 4, 5, 3 }, "" },
+        { "fifties",            "Fifties",            classic, false,  4, { 0, 5, 3, 4 }, "" },
+        { "rock",               "Three chord",        classic, false,  4, { 0, 3, 4, 3 }, "" },
+        { "ballad",             "Ballad",             classic, false,  4, { 5, 3, 0, 4 }, "" },
+        { "jazz",               "Jazz",               classic, false,  4, { 1, 4, 0, 0 }, "" },
+        { "turnaround",         "Turnaround",         classic, false,  4, { 0, 5, 1, 4 }, "" },
+        { "rising",             "Rising",             classic, false,  4, { 3, 4, 2, 5 }, "" },
+        { "country",            "Country",            classic, false,  4, { 0, 3, 0, 4 }, "" },
+        { "step-up",            "Step up",            classic, false,  4, { 0, 1, 2, 3 }, "" },
+        { "heartland",          "Heartland",          classic, false,  4, { 0, 4, 1, 3 }, "" },
+        { "canon",              "Canon",              classic, false,  8, { 0, 4, 5, 2, 3, 0, 3, 4 }, "" },
+        { "circle",             "Circle of fifths",   classic, false,  8, { 0, 3, 6, 2, 5, 1, 4, 0 }, "" },
+        { "blues",              "12-bar blues",       classic, false, 12, { 0, 0, 0, 0, 3, 3, 0, 0, 4, 3, 0, 4 }, "" },
+        { "epic",               "Epic",               classic, true,   4, { 0, 5, 2, 6 }, "" },
+        { "descent",            "Descent",            classic, true,   4, { 0, 6, 5, 4 }, "" },
+        { "minor-three",        "Three chord",        classic, true,   4, { 0, 3, 4, 0 }, "" },
+        { "minor-jazz",         "Jazz",               classic, true,   4, { 1, 4, 0, 0 }, "" },
+        { "drive",              "Drive",              classic, true,   4, { 0, 6, 5, 6 }, "" },
+        { "lift",               "Lift",               classic, true,   4, { 0, 3, 6, 2 }, "" },
+        { "lament",             "Lament",             classic, true,   4, { 0, 5, 3, 4 }, "" },
+        { "storm",              "Storm",              classic, true,   4, { 0, 2, 6, 5 }, "" },
+        { "chase",              "Chase",              classic, true,   4, { 0, 5, 6, 4 }, "" },
+        { "minor-circle",       "Circle of fifths",   classic, true,   8, { 0, 3, 6, 2, 5, 1, 4, 0 }, "" },
+        { "minor-blues",        "12-bar minor blues", classic, true,  12, { 0, 0, 0, 0, 3, 3, 0, 0, 5, 4, 0, 0 }, "" },
 
-        { "hiphop-soul",    "Soul sample",        hipHop,  false,  4, { 3, 2, 1, 0 }, "7777" },
-        { "hiphop-nod",     "Head nod",           hipHop,  false,  2, { 0, 3 },       "77" },
-        { "hiphop-boombap", "Boom bap",           hipHop,  true,   2, { 0, 3 },       "77" },
-        { "hiphop-night",   "Night ride",         hipHop,  true,   4, { 0, 5, 2, 4 }, "9777" },
-        { "hiphop-dusty",   "Dusty",              hipHop,  true,   4, { 5, 4, 0, 0 }, "7799" },
+        { "hiphop-soul",        "Soul sample",        hipHop,  false,  4, { 3, 2, 1, 0 }, "7777" },
+        { "hiphop-nod",         "Head nod",           hipHop,  false,  2, { 0, 3 }, "77" },
+        { "hiphop-golden",      "Golden era",         hipHop,  false,  4, { 0, 2, 5, 1 }, "7777" },
+        { "hiphop-boombap",     "Boom bap",           hipHop,  true,   2, { 0, 3 }, "77" },
+        { "hiphop-night",       "Night ride",         hipHop,  true,   4, { 0, 5, 2, 4 }, "9777" },
+        { "hiphop-dusty",       "Dusty",              hipHop,  true,   4, { 5, 4, 0, 0 }, "7799" },
+        { "hiphop-jazzy",       "Jazzy",              hipHop,  true,   4, { 0, 3, 6, 2 }, "7777" },
+        { "hiphop-cruise",      "Cruise",             hipHop,  true,   4, { 0, 6, 5, 4 }, "7777" },
 
-        { "trap-dark",      "Dark",               trap,    true,   2, { 0, 5 },       "" },
-        { "trap-step",      "Half step",          trap,    true,   2, { 0, 1 },       "" },
-        { "trap-sad",       "Sad",                trap,    true,   4, { 5, 6, 0, 0 }, "" },
-        { "trap-menace",    "Menace",             trap,    true,   4, { 0, 0, 5, 4 }, "" },
-        { "trap-cold",      "Cold",               trap,    true,   4, { 0, 2, 5, 4 }, "" },
+        { "trap-dark",          "Dark",               trap,    true,   2, { 0, 5 }, "" },
+        { "trap-step",          "Half step",          trap,    true,   2, { 0, 1 }, "" },
+        { "trap-ice",           "Ice",                trap,    true,   2, { 0, 6 }, "" },
+        { "trap-drip",          "Drip",               trap,    true,   2, { 3, 0 }, "" },
+        { "trap-sad",           "Sad",                trap,    true,   4, { 5, 6, 0, 0 }, "" },
+        { "trap-menace",        "Menace",             trap,    true,   4, { 0, 0, 5, 4 }, "" },
+        { "trap-cold",          "Cold",               trap,    true,   4, { 0, 2, 5, 4 }, "" },
+        { "trap-haunt",         "Haunt",              trap,    true,   4, { 0, 2, 0, 6 }, "" },
+        { "trap-villain",       "Villain",            trap,    true,   4, { 0, 1, 0, 6 }, "" },
 
-        { "house-deep",     "Deep",               house,   true,   4, { 0, 3, 5, 4 }, "9977" },
-        { "house-piano",    "Piano",              house,   true,   4, { 0, 2, 6, 3 }, "" },
-        { "house-late",     "Late night",         house,   true,   4, { 3, 4, 0, 0 }, "7799" },
-        { "house-anthem",   "Anthem",             house,   false,  4, { 3, 0, 4, 5 }, "" },
-        { "house-disco",    "Disco",              house,   false,  4, { 1, 4, 0, 5 }, "7777" },
+        { "drill-slide",        "Slide",              drill,   true,   4, { 0, 5, 4, 4 }, "" },
+        { "drill-grim",         "Grim",               drill,   true,   4, { 0, 0, 5, 6 }, "" },
+        { "drill-shift",        "Night shift",        drill,   true,   4, { 5, 4, 0, 6 }, "" },
 
-        { "rnb-neo",        "Neo soul",           rnb,     false,  4, { 1, 4, 0, 3 }, "9797" },
-        { "rnb-slow",       "Slow jam",           rnb,     false,  4, { 0, 2, 3, 4 }, "7777" },
-        { "rnb-velvet",     "Velvet",             rnb,     true,   4, { 3, 6, 2, 5 }, "7777" },
-        { "rnb-after",      "After hours",        rnb,     true,   4, { 0, 4, 3, 4 }, "9777" },
+        { "house-deep",         "Deep",               house,   true,   4, { 0, 3, 5, 4 }, "9977" },
+        { "house-piano",        "Piano",              house,   true,   4, { 0, 2, 6, 3 }, "" },
+        { "house-late",         "Late night",         house,   true,   4, { 3, 4, 0, 0 }, "7799" },
+        { "house-garage",       "Garage",             house,   true,   4, { 0, 6, 3, 5 }, "7777" },
+        { "house-classic",      "Classic house",      house,   true,   4, { 0, 3, 0, 4 }, "" },
+        { "house-progressive",  "Progressive",        house,   true,   4, { 5, 6, 0, 2 }, "" },
+        { "house-anthem",       "Anthem",             house,   false,  4, { 3, 0, 4, 5 }, "" },
+        { "house-disco",        "Disco",              house,   false,  4, { 1, 4, 0, 5 }, "7777" },
+        { "house-sunset",       "Sunset",             house,   false,  4, { 5, 3, 0, 4 }, "7777" },
 
-        { "lofi-study",     "Study",              lofi,    false,  4, { 0, 3, 2, 5 }, "7777" },
-        { "lofi-rain",      "Rainy",              lofi,    false,  4, { 1, 4, 2, 5 }, "7777" },
-        { "lofi-dusk",      "Dusk",               lofi,    true,   4, { 3, 0, 5, 4 }, "9977" },
+        { "rnb-neo",            "Neo soul",           rnb,     false,  4, { 1, 4, 0, 3 }, "9797" },
+        { "rnb-slow",           "Slow jam",           rnb,     false,  4, { 0, 2, 3, 4 }, "7777" },
+        { "rnb-silk",           "Silk",               rnb,     false,  4, { 3, 2, 1, 4 }, "9779" },
+        { "rnb-sunday",         "Sunday",             rnb,     false,  4, { 3, 4, 5, 2 }, "7777" },
+        { "rnb-velvet",         "Velvet",             rnb,     true,   4, { 3, 6, 2, 5 }, "7777" },
+        { "rnb-after",          "After hours",        rnb,     true,   4, { 0, 4, 3, 4 }, "9777" },
+        { "rnb-midnight",       "Midnight",           rnb,     true,   4, { 5, 4, 3, 0 }, "7779" },
+        { "rnb-tender",         "Tender",             rnb,     true,   4, { 3, 2, 5, 4 }, "9777" },
+
+        { "lofi-study",         "Study",              lofi,    false,  4, { 0, 3, 2, 5 }, "7777" },
+        { "lofi-rain",          "Rainy",              lofi,    false,  4, { 1, 4, 2, 5 }, "7777" },
+        { "lofi-coffee",        "Coffee",             lofi,    false,  4, { 0, 5, 3, 4 }, "7777" },
+        { "lofi-window",        "Window seat",        lofi,    false,  4, { 3, 4, 2, 5 }, "9777" },
+        { "lofi-dusk",          "Dusk",               lofi,    true,   4, { 3, 0, 5, 4 }, "9977" },
+        { "lofi-moon",          "Moonlit",            lofi,    true,   4, { 0, 5, 2, 6 }, "9777" },
+        { "lofi-tape",          "Tape",               lofi,    true,   4, { 3, 6, 0, 0 }, "7799" },
+
+        { "afro-palm",          "Palm wine",          afro,    false,  4, { 0, 3, 5, 4 }, "" },
+        { "afro-highlife",      "Highlife",           afro,    false,  4, { 0, 3, 4, 0 }, "" },
+        { "afro-lagos",         "Lagos night",        afro,    true,   4, { 0, 5, 6, 3 }, "7777" },
+        { "afro-logdrum",       "Log drum",           afro,    true,   4, { 3, 0, 4, 0 }, "7979" },
+
+        { "jazz-251",           "Two five one",       jazz,    false,  4, { 1, 4, 0, 0 }, "7777" },
+        { "jazz-swing",         "Swing",              jazz,    false,  4, { 0, 5, 1, 4 }, "7777" },
+        { "jazz-bossa",         "Bossa",              jazz,    false,  4, { 0, 0, 1, 4 }, "9977" },
+        { "jazz-minor251",      "Minor two five",     jazz,    true,   4, { 1, 4, 0, 0 }, "7777" },
+        { "jazz-leaves",        "Falling leaves",     jazz,    true,   8, { 3, 6, 2, 5, 1, 4, 0, 0 }, "77777777" },
     };
     return all;
 }
 
 const std::vector<const char*>& progressionGenres()
 {
-    static const std::vector<const char*> genres { classic, hipHop, trap, house, rnb, lofi };
+    static const std::vector<const char*> genres { classic, hipHop, trap, drill, house, rnb, lofi, afro, jazz };
     return genres;
 }
 

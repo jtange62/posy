@@ -35,6 +35,12 @@ void PosyProcessor::setProgression (int index)
         progressionPlaying.store (false);
 }
 
+void PosyProcessor::auditionChord (int note, unsigned extensions)
+{
+    setProgressionPlaying (false);
+    audition.store (juce::jlimit (0, 127, note) | (int) ((extensions & 0xfu) << 8));
+}
+
 void PosyProcessor::setRhythm (int index)
 {
     const auto& all = posy::rhythms();
@@ -349,15 +355,18 @@ void PosyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
 
     // A playing progression presses one key of the current key per bar, and says
     // what that bar adds to its chord (a seventh, a ninth).
-    posy::Performer::ExtensionChange extensionChanges[posy::ProgressionPlayer::maxEvents];
+    posy::Performer::ExtensionChange extensionChanges[posy::ProgressionPlayer::maxEvents + 4];
     int numExtensionChanges = 0;
     {
+        // A chord held from the window stops the progression, in this same block.
+        const int wantedAudition = audition.load (std::memory_order_relaxed);
+
         posy::ProgressionStep steps[posy::Progression::maxSteps];
         int numSteps = 0;
         const int chosen = chosenProgression.load (std::memory_order_relaxed);
         const auto& all = posy::progressions();
 
-        if (progressionPlaying.load (std::memory_order_relaxed) && chosen >= 0 && chosen < (int) all.size())
+        if (wantedAudition < 0 && progressionPlaying.load (std::memory_order_relaxed) && chosen >= 0 && chosen < (int) all.size())
             numSteps = posy::progressionSteps (all[(size_t) chosen], juce::roundToInt (param (ids::keyRoot)),
                                                (posy::Scale) juce::roundToInt (param (ids::scale)), steps);
 
@@ -425,6 +434,26 @@ void PosyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
             extensionChanges[numExtensionChanges++] = { 0, 0u };
 
         playingStep.store (progressionPlayer.step(), std::memory_order_relaxed);
+
+        // The held chord's key goes down after anything the progression let go of.
+        if (wantedAudition != auditioned)
+        {
+            if (auditioned >= 0)
+            {
+                midi.addEvent (juce::MidiMessage::noteOff (1, auditioned & 0x7f), 0);
+
+                if (wantedAudition < 0 && progressionPlayer.step() < 0)
+                    extensionChanges[numExtensionChanges++] = { 0, 0u };
+            }
+
+            if (wantedAudition >= 0)
+            {
+                extensionChanges[numExtensionChanges++] = { 0, (unsigned) (wantedAudition >> 8) };
+                midi.addEvent (juce::MidiMessage::noteOn (1, wantedAudition & 0x7f, (juce::uint8) 96), 0);
+            }
+
+            auditioned = wantedAudition;
+        }
     }
 
     // Merge in keys clicked on the on-screen keyboard.

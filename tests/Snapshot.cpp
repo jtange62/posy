@@ -161,7 +161,7 @@ int main (int argc, char* argv[])
                     ++count;
             return count;
         };
-        check (listed (true) == 17 && listed (false) == 1, "Major keys list seventeen progressions, and say trap is for minor keys");
+        check (listed (true) == 32 && listed (false) == 2, "Major keys list thirty-two progressions, and say trap and drill are for minor keys");
         auto& midiDrag = *dynamic_cast<MidiDragHandle*> (editor->findChildWithID ("progressionMidi"));
         check (! midiDrag.isEnabled(), "The MIDI handle is off until a progression is chosen");
         progressionList.setSelectedId (posy::progressionIndex ("pop") + 2, juce::sendNotificationSync);
@@ -228,6 +228,57 @@ int main (int argc, char* argv[])
         check (chordNow() == "Dm", "Once it stops, a key played by hand is a plain chord again, got " + chordNow());
         processor.keyboardState.noteOff (1, 62, 0.0f);
         run (2);
+
+        // The progression's chords can be held from the window, each with its seventh or ninth.
+        {
+            check (posyEditor->numSteps() == 4, "Neo soul shows four chords to press");
+            posyEditor->pressStep (2);
+            run (3);
+            check (chordNow() == "Cmaj9", "Pressing the third chord plays Cmaj9, got " + chordNow());
+            ok = save (*editor, folder.getChildFile ("posy-pill-held.png")) && ok;
+            posyEditor->releaseStep();
+            run (3);
+            check (chordNow().isEmpty(), "Letting go stops it");
+
+            // By the mouse, on the second chord's pill.
+            const auto source = juce::Desktop::getInstance().getMainMouseSource();
+            const auto mouse = [&] (juce::Point<float> p, juce::ModifierKeys mods)
+            {
+                return juce::MouseEvent (source, p, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, editor.get(), editor.get(),
+                                         juce::Time::getCurrentTime(), p, juce::Time::getCurrentTime(), 1, false);
+            };
+            const juce::Point<float> second (1058.0f, 564.0f);   // inside the second of four pills
+            editor->mouseMove (mouse (second, {}));
+            editor->mouseDown (mouse (second, juce::ModifierKeys::leftButtonModifier));
+            run (3);
+            check (chordNow() == "G7", "Clicking the second pill plays G7, got " + chordNow());
+            editor->mouseUp (mouse (second, {}));
+            run (3);
+            check (chordNow().isEmpty(), "and releasing the mouse lets go");
+            editor->mouseDown (mouse ({ 1058.0f, 480.0f }, juce::ModifierKeys::leftButtonModifier));
+            editor->mouseUp (mouse ({ 1058.0f, 480.0f }, {}));
+            run (3);
+            check (chordNow().isEmpty(), "A click elsewhere in the panel plays nothing");
+
+            // Pressed while the progression plays that very chord: it stops, and the chord stays down.
+            play.onClick();
+            run (20);
+            check (chordNow() == "Dm9" && processor.isProgressionPlaying(), "The progression is playing its first chord");
+            posyEditor->pressStep (0);
+            run (1);
+            check (! processor.isProgressionPlaying() && processor.progressionStep() == -1, "Pressing a chord stops the progression");
+            run (10);
+            check (chordNow() == "Dm9", "and the pressed chord sounds on, got " + chordNow());
+            posyEditor->releaseStep();
+            run (3);
+            check (chordNow().isEmpty(), "until it is let go");
+
+            processor.keyboardState.noteOn (1, 62, 0.8f);
+            run (2);
+            check (chordNow() == "Dm", "Afterwards a key played by hand is a plain chord, got " + chordNow());
+            processor.keyboardState.noteOff (1, 62, 0.0f);
+            run (2);
+        }
 
         // The MIDI handle writes the progression as a file to drag into a DAW.
         {
@@ -428,7 +479,7 @@ int main (int argc, char* argv[])
         circle.onKeyChosen (9, true);
         pump (80);
         check (processor.progression() == -1, "Moving to a minor key clears a major-key progression");
-        check (listed (true) == 22 && listed (false) == 0, "Minor keys list twenty-two progressions");
+        check (listed (true) == 45 && listed (false) == 0, "Minor keys list forty-five progressions");
         check (! midiDrag.isEnabled(), "With no progression the MIDI handle is off again");
         ok = save (*editor, folder.getChildFile ("posy-key-minor.png")) && ok;
 

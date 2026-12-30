@@ -104,7 +104,7 @@ void testKey()
 
     // Progressions.
     const auto& all = progressions();
-    check (all.size() == 39, "Thirty-nine progressions, got " + std::to_string (all.size()));
+    check (all.size() == 77, "Seventy-seven progressions, got " + std::to_string (all.size()));
     bool wellFormed = true;
     std::set<std::string> ids;
     for (size_t i = 0; i < all.size(); ++i)
@@ -116,6 +116,19 @@ void testKey()
             wellFormed = wellFormed && all[i].degrees[d] >= 0 && all[i].degrees[d] < 7;
     }
     check (wellFormed && ids.size() == all.size(), "Progressions are well formed, with different ids");
+
+    // No two in the same list are the same chords, and none shares its name with another of its genre and tonality.
+    bool distinct = true;
+    for (size_t i = 0; i < all.size(); ++i)
+        for (size_t j = i + 1; j < all.size(); ++j)
+        {
+            const bool sameChords = all[i].minor == all[j].minor && all[i].numDegrees == all[j].numDegrees
+                                    && std::equal (all[i].degrees, all[i].degrees + all[i].numDegrees, all[j].degrees)
+                                    && std::string (all[i].colours) == all[j].colours;
+            const bool sameName = all[i].minor == all[j].minor && std::string (all[i].genre) == all[j].genre && std::string (all[i].name) == all[j].name;
+            distinct = distinct && ! sameChords && ! sameName;
+        }
+    check (distinct, "No progression is listed twice");
     check (progressionIndex ("no such thing") == -1, "An unknown progression id gives -1");
 
     const auto chordNames = [&] (const char* id, int keyRoot, Scale scale)
@@ -137,7 +150,14 @@ void testKey()
         std::string listed;
         for (const char* genre : genres)
             listed += std::string (genre) + ", ";
-        check (listed == "Classic, Hip hop, Trap, House, R&B, Lo-fi, ", "The genres: " + listed);
+        check (listed == "Classic, Hip hop, Trap, Drill, House, R&B, Lo-fi, Afrobeats, Jazz, ", "The genres: " + listed);
+
+        check (chordNames ("circle", 0, Scale::Major) == "C F B\xC2\xB0 Em Am Dm G C ", "Circle of fifths in C: " + chordNames ("circle", 0, Scale::Major));
+        check (chordNames ("jazz-251", 0, Scale::Major) == "Dm7 G7 Cmaj7 Cmaj7 ", "Two five one in C: " + chordNames ("jazz-251", 0, Scale::Major));
+        check (chordNames ("rnb-silk", 0, Scale::Major) == "Fmaj9 Em7 Dm7 G9 ", "Silk in C: " + chordNames ("rnb-silk", 0, Scale::Major));
+        check (chordNames ("drill-slide", 9, Scale::Minor) == "Am F Em Em ", "Slide in A minor: " + chordNames ("drill-slide", 9, Scale::Minor));
+        check (chordNames ("afro-logdrum", 9, Scale::Minor) == "Dm7 Am9 Em7 Am9 ", "Log drum in A minor: " + chordNames ("afro-logdrum", 9, Scale::Minor));
+        check (chordNames ("jazz-leaves", 9, Scale::Minor) == "Dm7 G7 Cmaj7 Fmaj7 Bm7b5 Em7 Am7 Am7 ", "Falling leaves in A minor: " + chordNames ("jazz-leaves", 9, Scale::Minor));
 
         bool known = true;
         for (const auto& p : all)
@@ -148,9 +168,12 @@ void testKey()
         {
             return (int) std::count_if (all.begin(), all.end(), [&] (const Progression& p) { return std::string (p.genre) == genre && p.minor == minor; });
         };
-        check (count ("Hip hop", false) + count ("Hip hop", true) == 5 && count ("Trap", true) == 5 && count ("House", false) + count ("House", true) == 5,
-               "Five progressions each for hip hop, trap and house");
-        check (count ("Classic", false) == 9 && count ("Classic", true) == 8 && count ("Trap", false) == 0, "The first seventeen are the classics; trap is for minor keys");
+        check (count ("Hip hop", false) + count ("Hip hop", true) == 8 && count ("Trap", true) == 9 && count ("House", false) + count ("House", true) == 9,
+               "Eight progressions for hip hop and nine each for trap and house");
+        check (count ("Classic", false) == 13 && count ("Classic", true) == 11, "Twenty-four classics: thirteen major, eleven minor");
+        check (count ("Trap", false) == 0 && count ("Drill", false) == 0 && count ("Drill", true) == 3, "Trap and drill are for minor keys");
+        check (count ("Afrobeats", false) == 2 && count ("Afrobeats", true) == 2 && count ("Jazz", false) == 3 && count ("Jazz", true) == 2,
+               "Afrobeats and jazz have progressions for both major and minor keys");
 
         check (chordNames ("hiphop-soul", 0, Scale::Major) == "Fmaj7 Em7 Dm7 Cmaj7 ", "Soul sample in C: " + chordNames ("hiphop-soul", 0, Scale::Major));
         check (chordNames ("house-deep", 9, Scale::Minor) == "Am9 Dm9 Fmaj7 Em7 ", "Deep in A minor: " + chordNames ("house-deep", 9, Scale::Minor));

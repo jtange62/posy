@@ -176,14 +176,17 @@ pub struct Progression {
 }
 
 /// The genres, in the order they are listed.
-pub const GENRES: [&str; 6] = [CLASSIC, HIP_HOP, TRAP, HOUSE, RNB, LOFI];
+pub const GENRES: [&str; 9] = [CLASSIC, HIP_HOP, TRAP, DRILL, HOUSE, RNB, LOFI, AFRO, JAZZ];
 
 const CLASSIC: &str = "Classic";
 const HIP_HOP: &str = "Hip hop";
 const TRAP: &str = "Trap";
+const DRILL: &str = "Drill";
 const HOUSE: &str = "House";
 const RNB: &str = "R&B";
 const LOFI: &str = "Lo-fi";
+const AFRO: &str = "Afrobeats";
+const JAZZ: &str = "Jazz";
 
 const fn classic(id: &'static str, name: &'static str, minor: bool, degrees: &'static [u8]) -> Progression {
     Progression { id, name, genre: CLASSIC, minor, degrees, colours: "" }
@@ -202,7 +205,11 @@ pub const PROGRESSIONS: &[Progression] = &[
     classic("jazz", "Jazz", false, &[1, 4, 0, 0]),
     classic("turnaround", "Turnaround", false, &[0, 5, 1, 4]),
     classic("rising", "Rising", false, &[3, 4, 2, 5]),
+    classic("country", "Country", false, &[0, 3, 0, 4]),
+    classic("step-up", "Step up", false, &[0, 1, 2, 3]),
+    classic("heartland", "Heartland", false, &[0, 4, 1, 3]),
     classic("canon", "Canon", false, &[0, 4, 5, 2, 3, 0, 3, 4]),
+    classic("circle", "Circle of fifths", false, &[0, 3, 6, 2, 5, 1, 4, 0]),
     classic("blues", "12-bar blues", false, &[0, 0, 0, 0, 3, 3, 0, 0, 4, 3, 0, 4]),
     classic("epic", "Epic", true, &[0, 5, 2, 6]),
     classic("descent", "Descent", true, &[0, 6, 5, 4]),
@@ -211,34 +218,71 @@ pub const PROGRESSIONS: &[Progression] = &[
     classic("drive", "Drive", true, &[0, 6, 5, 6]),
     classic("lift", "Lift", true, &[0, 3, 6, 2]),
     classic("lament", "Lament", true, &[0, 5, 3, 4]),
+    classic("storm", "Storm", true, &[0, 2, 6, 5]),
+    classic("chase", "Chase", true, &[0, 5, 6, 4]),
+    classic("minor-circle", "Circle of fifths", true, &[0, 3, 6, 2, 5, 1, 4, 0]),
     classic("minor-blues", "12-bar minor blues", true, &[0, 0, 0, 0, 3, 3, 0, 0, 5, 4, 0, 0]),
     //
     genre(HIP_HOP, "hiphop-soul", "Soul sample", false, &[3, 2, 1, 0], "7777"),
     genre(HIP_HOP, "hiphop-nod", "Head nod", false, &[0, 3], "77"),
+    genre(HIP_HOP, "hiphop-golden", "Golden era", false, &[0, 2, 5, 1], "7777"),
     genre(HIP_HOP, "hiphop-boombap", "Boom bap", true, &[0, 3], "77"),
     genre(HIP_HOP, "hiphop-night", "Night ride", true, &[0, 5, 2, 4], "9777"),
     genre(HIP_HOP, "hiphop-dusty", "Dusty", true, &[5, 4, 0, 0], "7799"),
+    genre(HIP_HOP, "hiphop-jazzy", "Jazzy", true, &[0, 3, 6, 2], "7777"),
+    genre(HIP_HOP, "hiphop-cruise", "Cruise", true, &[0, 6, 5, 4], "7777"),
     //
     genre(TRAP, "trap-dark", "Dark", true, &[0, 5], ""),
     genre(TRAP, "trap-step", "Half step", true, &[0, 1], ""),
+    genre(TRAP, "trap-ice", "Ice", true, &[0, 6], ""),
+    genre(TRAP, "trap-drip", "Drip", true, &[3, 0], ""),
     genre(TRAP, "trap-sad", "Sad", true, &[5, 6, 0, 0], ""),
     genre(TRAP, "trap-menace", "Menace", true, &[0, 0, 5, 4], ""),
     genre(TRAP, "trap-cold", "Cold", true, &[0, 2, 5, 4], ""),
+    genre(TRAP, "trap-haunt", "Haunt", true, &[0, 2, 0, 6], ""),
+    genre(TRAP, "trap-villain", "Villain", true, &[0, 1, 0, 6], ""),
+    //
+    genre(DRILL, "drill-slide", "Slide", true, &[0, 5, 4, 4], ""),
+    genre(DRILL, "drill-grim", "Grim", true, &[0, 0, 5, 6], ""),
+    genre(DRILL, "drill-shift", "Night shift", true, &[5, 4, 0, 6], ""),
     //
     genre(HOUSE, "house-deep", "Deep", true, &[0, 3, 5, 4], "9977"),
     genre(HOUSE, "house-piano", "Piano", true, &[0, 2, 6, 3], ""),
     genre(HOUSE, "house-late", "Late night", true, &[3, 4, 0, 0], "7799"),
+    genre(HOUSE, "house-garage", "Garage", true, &[0, 6, 3, 5], "7777"),
+    genre(HOUSE, "house-classic", "Classic house", true, &[0, 3, 0, 4], ""),
+    genre(HOUSE, "house-progressive", "Progressive", true, &[5, 6, 0, 2], ""),
     genre(HOUSE, "house-anthem", "Anthem", false, &[3, 0, 4, 5], ""),
     genre(HOUSE, "house-disco", "Disco", false, &[1, 4, 0, 5], "7777"),
+    genre(HOUSE, "house-sunset", "Sunset", false, &[5, 3, 0, 4], "7777"),
     //
     genre(RNB, "rnb-neo", "Neo soul", false, &[1, 4, 0, 3], "9797"),
     genre(RNB, "rnb-slow", "Slow jam", false, &[0, 2, 3, 4], "7777"),
+    genre(RNB, "rnb-silk", "Silk", false, &[3, 2, 1, 4], "9779"),
+    genre(RNB, "rnb-sunday", "Sunday", false, &[3, 4, 5, 2], "7777"),
     genre(RNB, "rnb-velvet", "Velvet", true, &[3, 6, 2, 5], "7777"),
     genre(RNB, "rnb-after", "After hours", true, &[0, 4, 3, 4], "9777"),
+    genre(RNB, "rnb-midnight", "Midnight", true, &[5, 4, 3, 0], "7779"),
+    genre(RNB, "rnb-tender", "Tender", true, &[3, 2, 5, 4], "9777"),
     //
     genre(LOFI, "lofi-study", "Study", false, &[0, 3, 2, 5], "7777"),
     genre(LOFI, "lofi-rain", "Rainy", false, &[1, 4, 2, 5], "7777"),
+    genre(LOFI, "lofi-coffee", "Coffee", false, &[0, 5, 3, 4], "7777"),
+    genre(LOFI, "lofi-window", "Window seat", false, &[3, 4, 2, 5], "9777"),
     genre(LOFI, "lofi-dusk", "Dusk", true, &[3, 0, 5, 4], "9977"),
+    genre(LOFI, "lofi-moon", "Moonlit", true, &[0, 5, 2, 6], "9777"),
+    genre(LOFI, "lofi-tape", "Tape", true, &[3, 6, 0, 0], "7799"),
+    //
+    genre(AFRO, "afro-palm", "Palm wine", false, &[0, 3, 5, 4], ""),
+    genre(AFRO, "afro-highlife", "Highlife", false, &[0, 3, 4, 0], ""),
+    genre(AFRO, "afro-lagos", "Lagos night", true, &[0, 5, 6, 3], "7777"),
+    genre(AFRO, "afro-logdrum", "Log drum", true, &[3, 0, 4, 0], "7979"),
+    //
+    genre(JAZZ, "jazz-251", "Two five one", false, &[1, 4, 0, 0], "7777"),
+    genre(JAZZ, "jazz-swing", "Swing", false, &[0, 5, 1, 4], "7777"),
+    genre(JAZZ, "jazz-bossa", "Bossa", false, &[0, 0, 1, 4], "9977"),
+    genre(JAZZ, "jazz-minor251", "Minor two five", true, &[1, 4, 0, 0], "7777"),
+    genre(JAZZ, "jazz-leaves", "Falling leaves", true, &[3, 6, 2, 5, 1, 4, 0, 0], "77777777"),
 ];
 
 pub fn progression_index(id: &str) -> Option<usize> {
@@ -906,15 +950,33 @@ mod tests {
 
     #[test]
     fn genres_and_richer_chords() {
-        assert_eq!(GENRES, ["Classic", "Hip hop", "Trap", "House", "R&B", "Lo-fi"]);
-        assert_eq!(PROGRESSIONS.len(), 39);
+        assert_eq!(GENRES, ["Classic", "Hip hop", "Trap", "Drill", "House", "R&B", "Lo-fi", "Afrobeats", "Jazz"]);
+        assert_eq!(PROGRESSIONS.len(), 77);
         assert!(PROGRESSIONS.iter().all(|p| GENRES.contains(&p.genre)));
         assert!(PROGRESSIONS.iter().all(|p| p.colours.is_empty() || p.colours.len() == p.degrees.len()));
         let count = |genre: &str, minor: bool| PROGRESSIONS.iter().filter(|p| p.genre == genre && p.minor == minor).count();
-        assert_eq!((count("Classic", false), count("Classic", true)), (9, 8));
-        assert_eq!(count("Hip hop", false) + count("Hip hop", true), 5);
-        assert_eq!((count("Trap", false), count("Trap", true)), (0, 5));
-        assert_eq!(count("House", false) + count("House", true), 5);
+        assert_eq!((count("Classic", false), count("Classic", true)), (13, 11));
+        assert_eq!(count("Hip hop", false) + count("Hip hop", true), 8);
+        assert_eq!((count("Trap", false), count("Trap", true)), (0, 9));
+        assert_eq!((count("Drill", false), count("Drill", true)), (0, 3));
+        assert_eq!(count("House", false) + count("House", true), 9);
+        assert_eq!((PROGRESSIONS.iter().filter(|p| !p.minor).count(), PROGRESSIONS.iter().filter(|p| p.minor).count()), (32, 45));
+
+        // No two in the same list are the same chords, and none shares its name with another of its genre and tonality.
+        for (index, a) in PROGRESSIONS.iter().enumerate() {
+            for b in &PROGRESSIONS[index + 1..] {
+                assert!(!(a.minor == b.minor && a.degrees == b.degrees && a.colours == b.colours), "{} and {}", a.id, b.id);
+                assert!(!(a.minor == b.minor && a.genre == b.genre && a.name == b.name), "{} and {}", a.id, b.id);
+            }
+        }
+
+        // The same chords as the plugin's tests.
+        assert_eq!(chord_names("circle", 0, Scale::Major), ["C", "F", "B°", "Em", "Am", "Dm", "G", "C"]);
+        assert_eq!(chord_names("jazz-251", 0, Scale::Major), ["Dm7", "G7", "Cmaj7", "Cmaj7"]);
+        assert_eq!(chord_names("rnb-silk", 0, Scale::Major), ["Fmaj9", "Em7", "Dm7", "G9"]);
+        assert_eq!(chord_names("drill-slide", 9, Scale::Minor), ["Am", "F", "Em", "Em"]);
+        assert_eq!(chord_names("afro-logdrum", 9, Scale::Minor), ["Dm7", "Am9", "Em7", "Am9"]);
+        assert_eq!(chord_names("jazz-leaves", 9, Scale::Minor), ["Dm7", "G7", "Cmaj7", "Fmaj7", "Bm7b5", "Em7", "Am7", "Am7"]);
 
         assert_eq!(chord_names("hiphop-soul", 0, Scale::Major), ["Fmaj7", "Em7", "Dm7", "Cmaj7"]);
         assert_eq!(chord_names("house-deep", 9, Scale::Minor), ["Am9", "Dm9", "Fmaj7", "Em7"]);

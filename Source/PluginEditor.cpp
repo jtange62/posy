@@ -899,9 +899,72 @@ PosyEditor::PosyEditor (PosyProcessor& p)
     startTimerHz (30);
 }
 
+//==============================================================================
+// The chords of the chosen progression: hold one to hear it.
+juce::Rectangle<float> PosyEditor::stepCell (int index) const
+{
+    const int count = juce::jmax (1, stepNames.size());
+    const int perRow = count <= 6 ? count : (count + 1) / 2;
+    const float gap = 4.0f;
+    const float width = ((float) stepsArea.getWidth() - (float) (perRow - 1) * gap) / (float) perRow;
+    const bool twoRows = count > perRow;
+    const float height = twoRows ? 18.0f : 30.0f;
+    const float top = (float) stepsArea.getY() + (twoRows ? 0.0f : ((float) stepsArea.getHeight() - height) * 0.5f);
+
+    return { (float) stepsArea.getX() + (float) (index % perRow) * (width + gap),
+             top + (float) (index / perRow) * (height + 4.0f), width, height };
+}
+
+int PosyEditor::stepAt (juce::Point<float> point) const
+{
+    for (int i = 0; i < stepNames.size(); ++i)
+        if (stepCell (i).contains (point))
+            return i;
+    return -1;
+}
+
+void PosyEditor::pressStep (int index)
+{
+    releaseStep();
+
+    if (index < 0 || index >= (int) stepKeys.size())
+        return;
+
+    // A progression is its key's own chords.
+    setParameter (ids::keyLock, 1.0f);
+    heldStep = index;
+    processor.auditionChord (stepKeys[(size_t) index].note, stepKeys[(size_t) index].extensions);
+    repaint (progressionPanel);
+}
+
+void PosyEditor::releaseStep()
+{
+    if (std::exchange (heldStep, -1) >= 0)
+    {
+        processor.releaseAudition();
+        repaint (progressionPanel);
+    }
+}
+
+void PosyEditor::setHoveredStep (int index)
+{
+    if (index != hoveredStep)
+    {
+        hoveredStep = index;
+        setMouseCursor (index >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+        repaint (progressionPanel);
+    }
+}
+
+void PosyEditor::mouseDown (const juce::MouseEvent& event)  { pressStep (stepAt (event.position)); }
+void PosyEditor::mouseUp (const juce::MouseEvent&)          { releaseStep(); }
+void PosyEditor::mouseMove (const juce::MouseEvent& event)  { setHoveredStep (stepAt (event.position)); }
+void PosyEditor::mouseExit (const juce::MouseEvent&)        { setHoveredStep (-1); }
+
 PosyEditor::~PosyEditor()
 {
     stopTimer();
+    releaseStep();
     dialog.deleteAndZero();
     setLookAndFeel (nullptr);
 }
@@ -994,10 +1057,18 @@ void PosyEditor::updateKeySection (uint32_t chordBits, bool chordChanged)
         circle.setKey (keyRoot, scale, chosen);
         keyChords.setKey (keyRoot, scale, chosen);
 
+        releaseStep();
         stepNames.clear();
+        stepKeys.clear();
         if (chosen >= 0)
+        {
             for (const auto& chord : posy::progressionChords (all[(size_t) chosen], keyRoot, scale))
                 stepNames.add (utf8 (chord.name()));
+
+            posy::ProgressionStep keys[posy::Progression::maxSteps];
+            const int count = posy::progressionSteps (all[(size_t) chosen], keyRoot, scale, keys);
+            stepKeys.assign (keys, keys + count);
+        }
 
         keyText = juce::String (posy::pitchClassName (keyRoot)) + " " + scaleBox.getItemText (scaleIndex).toLowerCase();
         repaint (keyPanel);
@@ -1382,23 +1453,17 @@ void PosyEditor::paint (juce::Graphics& g)
     }
     else
     {
-        const int count = stepNames.size();
-        const int perRow = count <= 6 ? count : (count + 1) / 2;
-        const float gap = 4.0f;
-        const float width = ((float) stepsArea.getWidth() - (float) (perRow - 1) * gap) / (float) perRow;
-
         // One row of full-height chips, or two shorter rows for the long progressions.
-        const bool twoRows = count > perRow;
-        const float height = twoRows ? 18.0f : 30.0f;
-        const float top = (float) stepsArea.getY() + (twoRows ? 0.0f : ((float) stepsArea.getHeight() - height) * 0.5f);
+        // Hold one to hear it.
+        const bool twoRows = stepCell (0).getHeight() < 30.0f;
+        const auto plain = colours::pad.interpolatedWith (colours::teal, 0.38f);
 
-        for (int i = 0; i < count; ++i)
+        for (int i = 0; i < stepNames.size(); ++i)
         {
-            const juce::Rectangle<float> cell ((float) stepsArea.getX() + (float) (i % perRow) * (width + gap),
-                                               top + (float) (i / perRow) * (height + 4.0f), width, height);
-            const bool current = lastPlaying && i == lastStep;
+            const auto cell = stepCell (i);
+            const bool current = heldStep >= 0 ? i == heldStep : lastPlaying && i == lastStep;
 
-            g.setColour (current ? colours::gold : colours::pad.interpolatedWith (colours::teal, 0.38f));
+            g.setColour (current ? colours::gold : i == hoveredStep ? plain.brighter (0.12f) : plain);
             g.fillRoundedRectangle (cell, twoRows ? 5.0f : 7.0f);
             g.setColour (current ? colours::background : colours::text);
             g.setFont (font (twoRows ? 11.5f : 12.5f, true));

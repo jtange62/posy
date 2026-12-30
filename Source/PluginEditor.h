@@ -203,6 +203,17 @@ public:
     void setPresetFolder (const juce::File&);
     /** Where progressions dragged out as MIDI are written (Documents / Posy / MIDI unless a test moves it). */
     void setMidiFolder (const juce::File& folder)   { midiFolder = folder; }
+
+    /** Holds one of the chosen progression's chords, by its place, as pressing it
+        with the mouse does; releaseStep lets go. A playing progression stops. */
+    void pressStep (int index);
+    void releaseStep();
+    int numSteps() const                            { return (int) stepKeys.size(); }
+
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
     /** Sets a parameter from its plain value, as one edit the host can undo. */
     void setParameter (const char* paramId, float value);
     void openSaveDialog (const juce::String& suggestedName);
@@ -253,6 +264,11 @@ private:
     juce::File midiFolder;
     juce::TooltipWindow tooltips { this, 500 };
     juce::StringArray stepNames;
+    std::vector<posy::ProgressionStep> stepKeys;   // the key each of those chords is played with
+    int heldStep = -1, hoveredStep = -1;
+    juce::Rectangle<float> stepCell (int index) const;
+    int stepAt (juce::Point<float>) const;
+    void setHoveredStep (int index);
     juce::String keyText;
     juce::Rectangle<int> keyPanel, progressionPanel, stepsArea, rhythmArea;
     int lastKeyRoot = -1, lastScale = -1, lastProgression = -2, lastStep = -2, lastRhythm = -1;

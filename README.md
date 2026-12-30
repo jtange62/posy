@@ -42,16 +42,19 @@ The column on the right is about the key you are playing in.
 - **Progressions.** Pick one from the list to see it in the current key; its chords
   turn a brighter teal on the circle and get an outline among the chord buttons. The
   play button loops it, one chord to a bar, at the tempo; the bar being played is lit.
+  Hold one of its chords under the list to hear it on its own, with its seventh or
+  ninth; that stops the progression if it is playing.
   In a DAW it follows the transport: while the DAW plays, the chords change on its bar
   lines (bar one plays the first chord, and loops and jumps are followed), and when
   the DAW stops the progression goes quiet and waits, starting again with playback.
   With the DAW stopped, the play button previews the progression on its own.
   Major and minor keys each have their own list. The chords go through the same chord
   engine as the keys, so the pads (m7, 9 ...), Strum and Arp all apply to them.
-- **Genres.** The list is grouped: Classic, Hip hop, Trap, House, R&B and Lo-fi. The
+- **Genres.** The 77 progressions are grouped: Classic, Hip hop, Trap, Drill, House, R&B,
+  Lo-fi, Afrobeats and Jazz. The
   genre progressions bring their own sevenths and ninths (Dm9, G7, Cmaj9 ...), taken
-  from the key, so they sound right without holding a pad. Trap is listed for minor
-  keys only; for its half-step sound pick the Phrygian scale in the header.
+  from the key, so they sound right without holding a pad. Trap and Drill are listed
+  for minor keys only; for the half-step sound pick the Phrygian scale in the header.
 - **Drag out as MIDI.** Drag the MIDI handle next to the play button onto a track in
   your DAW to drop the progression there as a clip: one bar a chord, struck in the chosen rhythm, in the
   current key and voiced the way you hear them (voicing, spread, bass note and any pads
