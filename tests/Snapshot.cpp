@@ -569,6 +569,15 @@ int main (int argc, char* argv[])
         ok = save (*editor, folder.getChildFile ("posy-genre.png")) && ok;
 
         save (*editor, folder.getChildFile ("posy-12-bar.png"));
+
+        // The busiest rhythm still draws as separate hits.
+        rhythmList.setSelectedId (posy::rhythmIndex ("sixteenths") + 1, juce::sendNotificationSync);
+        pump (60);
+        check (rhythmList.getText() == "Sixteenths" && rhythmList.getNumItems() == (int) posy::rhythms().size(), "Every rhythm is in the list");
+        ok = save (*editor, folder.getChildFile ("posy-rhythm-sixteenths.png")) && ok;
+        rhythmList.setSelectedId (posy::rhythmIndex ("piano") + 1, juce::sendNotificationSync);
+        pump (60);
+
         rhythmList.showPopup();
         pump (200);
         for (int i = 0; i < juce::Desktop::getInstance().getNumComponents(); ++i)
