@@ -44,11 +44,8 @@ namespace
     const char* const jazz      = "Jazz";
     const char* const cinematic = "Cinematic";
 
-    // The groups the rhythms are listed in.
+    // The rhythms are listed in groups: this one, then the genres above.
     const char* const simpleRhythms = "Simple";
-    const char* const houseRhythms  = "House";
-    const char* const hipHopRhythms = "Hip hop";
-    const char* const trapRhythms   = "Trap";
 
     // What plays when no rhythm is given: the chord lasts the whole bar.
     const Rhythm heldRhythm { "held", "Held", simpleRhythms, 1, { { 0.0f, 16.0f } } };
@@ -421,26 +418,73 @@ const std::vector<Rhythm>& rhythms()
     // Keep in step with RHYTHMS in posy-rs/src/key.rs.
     static const std::vector<Rhythm> all {
         heldRhythm,
-        { "halves",   "Halves",   simpleRhythms, 2, { { 0, 8 }, { 8, 8 } } },
-        { "quarters", "Quarters", simpleRhythms, 4, { { 0, 3 }, { 4, 3 }, { 8, 3 }, { 12, 3 } } },
-        { "eighths",  "Eighths",  simpleRhythms, 8, { { 0, 1.5f }, { 2, 1.5f }, { 4, 1.5f }, { 6, 1.5f }, { 8, 1.5f }, { 10, 1.5f }, { 12, 1.5f }, { 14, 1.5f } } },
+        { "halves",      "Halves",       simpleRhythms,  2, { { 0, 8 }, { 8, 8 } } },
+        { "quarters",    "Quarters",     simpleRhythms,  4, { { 0, 3 }, { 4, 3 }, { 8, 3 }, { 12, 3 } } },
+        { "eighths",     "Eighths",      simpleRhythms,  8, { { 0, 1.5f }, { 2, 1.5f }, { 4, 1.5f }, { 6, 1.5f }, { 8, 1.5f }, { 10, 1.5f }, { 12, 1.5f }, { 14, 1.5f } } },
+        { "sixteenths",  "Sixteenths",   simpleRhythms, 16, { { 0, 0.75f }, { 1, 0.75f }, { 2, 0.75f }, { 3, 0.75f }, { 4, 0.75f }, { 5, 0.75f }, { 6, 0.75f }, { 7, 0.75f }, { 8, 0.75f }, { 9, 0.75f }, { 10, 0.75f }, { 11, 0.75f }, { 12, 0.75f }, { 13, 0.75f }, { 14, 0.75f }, { 15, 0.75f } } },
+        { "twofour",     "Two and four", simpleRhythms,  2, { { 4, 3 }, { 12, 3 } } },
+        { "longshort",   "Long short",   simpleRhythms,  2, { { 0, 12 }, { 12, 4 } } },
 
-        { "offbeats", "Offbeats", houseRhythms,  4, { { 2, 1.5f }, { 6, 1.5f }, { 10, 1.5f }, { 14, 1.5f } } },
-        { "piano",    "Piano",    houseRhythms,  6, { { 0, 2.5f }, { 3, 2.5f }, { 6, 2 }, { 8, 2.5f }, { 11, 2.5f }, { 14, 2 } } },
-        { "bounce",   "Bounce",   houseRhythms,  5, { { 0, 2 }, { 3, 2 }, { 8, 2 }, { 11, 2 }, { 14, 2 } } },
+        { "pulse",       "Pulse",        pop,            6, { { 0, 2 }, { 2, 2 }, { 4, 4 }, { 8, 2 }, { 10, 2 }, { 12, 4 } } },
+        { "ballad",      "Ballad",       pop,            3, { { 0, 6 }, { 6, 2 }, { 8, 8 } } },
 
-        { "boombap",  "Boom bap", hipHopRhythms, 3, { { 0, 6 }, { 7, 1 }, { 10, 6 } } },
-        { "push",     "Push",     hipHopRhythms, 2, { { 0, 6 }, { 6, 10 } } },
+        { "gallop",      "Gallop",       rock,          12, { { 0, 2 }, { 2, 1 }, { 3, 1 }, { 4, 2 }, { 6, 1 }, { 7, 1 }, { 8, 2 }, { 10, 1 }, { 11, 1 }, { 12, 2 }, { 14, 1 }, { 15, 1 } } },
+        { "power",       "Power",        rock,           4, { { 0, 6 }, { 6, 2 }, { 8, 6 }, { 14, 2 } } },
+        { "stomp",       "Stomp",        rock,           5, { { 0, 3 }, { 4, 3 }, { 8, 2 }, { 10, 2 }, { 12, 3 } } },
 
-        { "dotted",   "Dotted",   trapRhythms,   3, { { 0, 3 }, { 3, 3 }, { 6, 10 } } },
-        { "sparse",   "Sparse",   trapRhythms,   3, { { 0, 6 }, { 11, 1 }, { 14, 2 } } },
+        { "boombap",     "Boom bap",     hipHop,         3, { { 0, 6 }, { 7, 1 }, { 10, 6 } } },
+        { "push",        "Push",         hipHop,         2, { { 0, 6 }, { 6, 10 } } },
+        { "laidback",    "Laid back",    hipHop,         3, { { 0, 7 }, { 8, 2 }, { 11, 5 } } },
+        { "chop",        "Chop",         hipHop,         6, { { 0, 1 }, { 2, 1 }, { 5, 2 }, { 8, 1 }, { 10, 1 }, { 13, 2 } } },
+
+        { "dotted",      "Dotted",       trap,           3, { { 0, 3 }, { 3, 3 }, { 6, 10 } } },
+        { "sparse",      "Sparse",       trap,           3, { { 0, 6 }, { 11, 1 }, { 14, 2 } } },
+        { "stutter",     "Stutter",      trap,           6, { { 0, 4 }, { 4, 1 }, { 5, 1 }, { 6, 1 }, { 7, 1 }, { 8, 8 } } },
+        { "dropout",     "Drop out",     trap,           3, { { 0, 10 }, { 14, 1 }, { 15, 1 } } },
+
+        { "stagger",     "Stagger",      drill,          4, { { 0, 3 }, { 3, 5 }, { 10, 3 }, { 13, 3 } } },
+        { "glide",       "Glide",        drill,          3, { { 0, 6 }, { 6, 3 }, { 9, 7 } } },
+
+        { "offbeats",    "Offbeats",     house,          4, { { 2, 1.5f }, { 6, 1.5f }, { 10, 1.5f }, { 14, 1.5f } } },
+        { "piano",       "Piano",        house,          6, { { 0, 2.5f }, { 3, 2.5f }, { 6, 2 }, { 8, 2.5f }, { 11, 2.5f }, { 14, 2 } } },
+        { "bounce",      "Bounce",       house,          5, { { 0, 2 }, { 3, 2 }, { 8, 2 }, { 11, 2 }, { 14, 2 } } },
+        { "stabs",       "Stabs",        house,          5, { { 0, 1 }, { 3, 1 }, { 7, 1 }, { 10, 1 }, { 14, 1 } } },
+        { "pump",        "Pump",         house,          4, { { 1, 3 }, { 5, 3 }, { 9, 3 }, { 13, 3 } } },
+
+        { "anthem",      "Anthem",       edm,            6, { { 0, 3 }, { 3, 3 }, { 6, 3 }, { 9, 3 }, { 12, 2 }, { 14, 2 } } },
+        { "build",       "Build",        edm,            8, { { 0, 4 }, { 4, 4 }, { 8, 2 }, { 10, 2 }, { 12, 1 }, { 13, 1 }, { 14, 1 }, { 15, 1 } } },
+
+        { "gated",       "Gated",        synth,         12, { { 0, 1 }, { 1, 1 }, { 2, 2 }, { 4, 1 }, { 5, 1 }, { 6, 2 }, { 8, 1 }, { 9, 1 }, { 10, 2 }, { 12, 1 }, { 13, 1 }, { 14, 2 } } },
+        { "swell",       "Swell",        synth,          3, { { 0, 12 }, { 12, 2 }, { 14, 2 } } },
+
+        { "slowjam",     "Slow jam",     rnb,            3, { { 0, 10 }, { 10, 2 }, { 12, 4 } } },
+        { "twostep",     "Two step",     rnb,            4, { { 0, 3 }, { 6, 2 }, { 10, 3 }, { 14, 2 } } },
+
+        { "lazy",        "Lazy",         lofi,           3, { { 0, 6 }, { 7, 4 }, { 12, 4 } } },
+        { "dusty",       "Dusty",        lofi,           3, { { 2, 4 }, { 8, 2 }, { 10, 6 } } },
+
+        { "groove",      "Groove",       afro,           5, { { 0, 2 }, { 4, 2 }, { 7, 1 }, { 10, 2 }, { 12, 2 } } },
+        { "shuffle",     "Shuffle",      afro,           6, { { 0, 2 }, { 3, 2 }, { 7, 1 }, { 8, 2 }, { 11, 2 }, { 14, 2 } } },
+
+        { "dembow",      "Dembow",       latin,          8, { { 0, 3 }, { 3, 1 }, { 4, 2 }, { 6, 2 }, { 8, 3 }, { 11, 1 }, { 12, 2 }, { 14, 2 } } },
+        { "clave",       "Clave",        latin,          5, { { 0, 3 }, { 3, 3 }, { 6, 4 }, { 10, 2 }, { 12, 4 } } },
+
+        { "choir",       "Choir",        gospel,         3, { { 0, 8 }, { 8, 4 }, { 12, 4 } } },
+        { "shout",       "Shout",        gospel,         8, { { 0, 3 }, { 3, 1 }, { 4, 3 }, { 7, 1 }, { 8, 3 }, { 11, 1 }, { 12, 3 }, { 15, 1 } } },
+
+        { "charleston",  "Charleston",   jazz,           2, { { 0, 3 }, { 6, 4 } } },
+        { "comp",        "Comp",         jazz,           4, { { 0, 2 }, { 6, 2 }, { 11, 2 }, { 14, 2 } } },
+        { "bossa",       "Bossa",        jazz,           5, { { 0, 3 }, { 3, 3 }, { 6, 4 }, { 10, 3 }, { 13, 3 } } },
+
+        { "march",       "March",        cinematic,      6, { { 0, 4 }, { 4, 2 }, { 6, 2 }, { 8, 4 }, { 12, 2 }, { 14, 2 } } },
+        { "heartbeat",   "Heartbeat",    cinematic,      4, { { 0, 2 }, { 3, 5 }, { 8, 2 }, { 11, 5 } } },
     };
     return all;
 }
 
 const std::vector<const char*>& rhythmGroups()
 {
-    static const std::vector<const char*> groups { simpleRhythms, houseRhythms, hipHopRhythms, trapRhythms };
+    static const std::vector<const char*> groups { simpleRhythms, pop, rock, hipHop, trap, drill, house, edm, synth, rnb, lofi, afro, latin, gospel, jazz, cinematic };
     return groups;
 }
 

@@ -575,27 +575,58 @@ impl Rhythm {
 }
 
 /// The groups the rhythms are listed in, in order.
-pub const RHYTHM_GROUPS: [&str; 4] = ["Simple", "House", "Hip hop", "Trap"];
+pub const RHYTHM_GROUPS: [&str; 16] =
+    ["Simple", "Pop", "Rock", "Hip hop", "Trap", "Drill", "House", "EDM", "Synthwave", "R&B", "Lo-fi", "Afrobeats", "Latin", "Gospel", "Jazz", "Cinematic"];
 
 /// The built-in rhythms. The first is "Held": the chord lasts the whole bar.
 /// Keep in step with rhythms() in Source/KeyTools.cpp.
-pub const RHYTHMS: [Rhythm; 11] = [
+pub const RHYTHMS: [Rhythm; 46] = [
     Rhythm { id: "held", name: "Held", group: "Simple", hits: &[(0.0, 16.0)] },
     Rhythm { id: "halves", name: "Halves", group: "Simple", hits: &[(0.0, 8.0), (8.0, 8.0)] },
     Rhythm { id: "quarters", name: "Quarters", group: "Simple", hits: &[(0.0, 3.0), (4.0, 3.0), (8.0, 3.0), (12.0, 3.0)] },
-    Rhythm {
-        id: "eighths",
-        name: "Eighths",
-        group: "Simple",
-        hits: &[(0.0, 1.5), (2.0, 1.5), (4.0, 1.5), (6.0, 1.5), (8.0, 1.5), (10.0, 1.5), (12.0, 1.5), (14.0, 1.5)],
-    },
+    Rhythm { id: "eighths", name: "Eighths", group: "Simple", hits: &[(0.0, 1.5), (2.0, 1.5), (4.0, 1.5), (6.0, 1.5), (8.0, 1.5), (10.0, 1.5), (12.0, 1.5), (14.0, 1.5)] },
+    Rhythm { id: "sixteenths", name: "Sixteenths", group: "Simple", hits: &[(0.0, 0.75), (1.0, 0.75), (2.0, 0.75), (3.0, 0.75), (4.0, 0.75), (5.0, 0.75), (6.0, 0.75), (7.0, 0.75), (8.0, 0.75), (9.0, 0.75), (10.0, 0.75), (11.0, 0.75), (12.0, 0.75), (13.0, 0.75), (14.0, 0.75), (15.0, 0.75)] },
+    Rhythm { id: "twofour", name: "Two and four", group: "Simple", hits: &[(4.0, 3.0), (12.0, 3.0)] },
+    Rhythm { id: "longshort", name: "Long short", group: "Simple", hits: &[(0.0, 12.0), (12.0, 4.0)] },
+    Rhythm { id: "pulse", name: "Pulse", group: "Pop", hits: &[(0.0, 2.0), (2.0, 2.0), (4.0, 4.0), (8.0, 2.0), (10.0, 2.0), (12.0, 4.0)] },
+    Rhythm { id: "ballad", name: "Ballad", group: "Pop", hits: &[(0.0, 6.0), (6.0, 2.0), (8.0, 8.0)] },
+    Rhythm { id: "gallop", name: "Gallop", group: "Rock", hits: &[(0.0, 2.0), (2.0, 1.0), (3.0, 1.0), (4.0, 2.0), (6.0, 1.0), (7.0, 1.0), (8.0, 2.0), (10.0, 1.0), (11.0, 1.0), (12.0, 2.0), (14.0, 1.0), (15.0, 1.0)] },
+    Rhythm { id: "power", name: "Power", group: "Rock", hits: &[(0.0, 6.0), (6.0, 2.0), (8.0, 6.0), (14.0, 2.0)] },
+    Rhythm { id: "stomp", name: "Stomp", group: "Rock", hits: &[(0.0, 3.0), (4.0, 3.0), (8.0, 2.0), (10.0, 2.0), (12.0, 3.0)] },
+    Rhythm { id: "boombap", name: "Boom bap", group: "Hip hop", hits: &[(0.0, 6.0), (7.0, 1.0), (10.0, 6.0)] },
+    Rhythm { id: "push", name: "Push", group: "Hip hop", hits: &[(0.0, 6.0), (6.0, 10.0)] },
+    Rhythm { id: "laidback", name: "Laid back", group: "Hip hop", hits: &[(0.0, 7.0), (8.0, 2.0), (11.0, 5.0)] },
+    Rhythm { id: "chop", name: "Chop", group: "Hip hop", hits: &[(0.0, 1.0), (2.0, 1.0), (5.0, 2.0), (8.0, 1.0), (10.0, 1.0), (13.0, 2.0)] },
+    Rhythm { id: "dotted", name: "Dotted", group: "Trap", hits: &[(0.0, 3.0), (3.0, 3.0), (6.0, 10.0)] },
+    Rhythm { id: "sparse", name: "Sparse", group: "Trap", hits: &[(0.0, 6.0), (11.0, 1.0), (14.0, 2.0)] },
+    Rhythm { id: "stutter", name: "Stutter", group: "Trap", hits: &[(0.0, 4.0), (4.0, 1.0), (5.0, 1.0), (6.0, 1.0), (7.0, 1.0), (8.0, 8.0)] },
+    Rhythm { id: "dropout", name: "Drop out", group: "Trap", hits: &[(0.0, 10.0), (14.0, 1.0), (15.0, 1.0)] },
+    Rhythm { id: "stagger", name: "Stagger", group: "Drill", hits: &[(0.0, 3.0), (3.0, 5.0), (10.0, 3.0), (13.0, 3.0)] },
+    Rhythm { id: "glide", name: "Glide", group: "Drill", hits: &[(0.0, 6.0), (6.0, 3.0), (9.0, 7.0)] },
     Rhythm { id: "offbeats", name: "Offbeats", group: "House", hits: &[(2.0, 1.5), (6.0, 1.5), (10.0, 1.5), (14.0, 1.5)] },
     Rhythm { id: "piano", name: "Piano", group: "House", hits: &[(0.0, 2.5), (3.0, 2.5), (6.0, 2.0), (8.0, 2.5), (11.0, 2.5), (14.0, 2.0)] },
     Rhythm { id: "bounce", name: "Bounce", group: "House", hits: &[(0.0, 2.0), (3.0, 2.0), (8.0, 2.0), (11.0, 2.0), (14.0, 2.0)] },
-    Rhythm { id: "boombap", name: "Boom bap", group: "Hip hop", hits: &[(0.0, 6.0), (7.0, 1.0), (10.0, 6.0)] },
-    Rhythm { id: "push", name: "Push", group: "Hip hop", hits: &[(0.0, 6.0), (6.0, 10.0)] },
-    Rhythm { id: "dotted", name: "Dotted", group: "Trap", hits: &[(0.0, 3.0), (3.0, 3.0), (6.0, 10.0)] },
-    Rhythm { id: "sparse", name: "Sparse", group: "Trap", hits: &[(0.0, 6.0), (11.0, 1.0), (14.0, 2.0)] },
+    Rhythm { id: "stabs", name: "Stabs", group: "House", hits: &[(0.0, 1.0), (3.0, 1.0), (7.0, 1.0), (10.0, 1.0), (14.0, 1.0)] },
+    Rhythm { id: "pump", name: "Pump", group: "House", hits: &[(1.0, 3.0), (5.0, 3.0), (9.0, 3.0), (13.0, 3.0)] },
+    Rhythm { id: "anthem", name: "Anthem", group: "EDM", hits: &[(0.0, 3.0), (3.0, 3.0), (6.0, 3.0), (9.0, 3.0), (12.0, 2.0), (14.0, 2.0)] },
+    Rhythm { id: "build", name: "Build", group: "EDM", hits: &[(0.0, 4.0), (4.0, 4.0), (8.0, 2.0), (10.0, 2.0), (12.0, 1.0), (13.0, 1.0), (14.0, 1.0), (15.0, 1.0)] },
+    Rhythm { id: "gated", name: "Gated", group: "Synthwave", hits: &[(0.0, 1.0), (1.0, 1.0), (2.0, 2.0), (4.0, 1.0), (5.0, 1.0), (6.0, 2.0), (8.0, 1.0), (9.0, 1.0), (10.0, 2.0), (12.0, 1.0), (13.0, 1.0), (14.0, 2.0)] },
+    Rhythm { id: "swell", name: "Swell", group: "Synthwave", hits: &[(0.0, 12.0), (12.0, 2.0), (14.0, 2.0)] },
+    Rhythm { id: "slowjam", name: "Slow jam", group: "R&B", hits: &[(0.0, 10.0), (10.0, 2.0), (12.0, 4.0)] },
+    Rhythm { id: "twostep", name: "Two step", group: "R&B", hits: &[(0.0, 3.0), (6.0, 2.0), (10.0, 3.0), (14.0, 2.0)] },
+    Rhythm { id: "lazy", name: "Lazy", group: "Lo-fi", hits: &[(0.0, 6.0), (7.0, 4.0), (12.0, 4.0)] },
+    Rhythm { id: "dusty", name: "Dusty", group: "Lo-fi", hits: &[(2.0, 4.0), (8.0, 2.0), (10.0, 6.0)] },
+    Rhythm { id: "groove", name: "Groove", group: "Afrobeats", hits: &[(0.0, 2.0), (4.0, 2.0), (7.0, 1.0), (10.0, 2.0), (12.0, 2.0)] },
+    Rhythm { id: "shuffle", name: "Shuffle", group: "Afrobeats", hits: &[(0.0, 2.0), (3.0, 2.0), (7.0, 1.0), (8.0, 2.0), (11.0, 2.0), (14.0, 2.0)] },
+    Rhythm { id: "dembow", name: "Dembow", group: "Latin", hits: &[(0.0, 3.0), (3.0, 1.0), (4.0, 2.0), (6.0, 2.0), (8.0, 3.0), (11.0, 1.0), (12.0, 2.0), (14.0, 2.0)] },
+    Rhythm { id: "clave", name: "Clave", group: "Latin", hits: &[(0.0, 3.0), (3.0, 3.0), (6.0, 4.0), (10.0, 2.0), (12.0, 4.0)] },
+    Rhythm { id: "choir", name: "Choir", group: "Gospel", hits: &[(0.0, 8.0), (8.0, 4.0), (12.0, 4.0)] },
+    Rhythm { id: "shout", name: "Shout", group: "Gospel", hits: &[(0.0, 3.0), (3.0, 1.0), (4.0, 3.0), (7.0, 1.0), (8.0, 3.0), (11.0, 1.0), (12.0, 3.0), (15.0, 1.0)] },
+    Rhythm { id: "charleston", name: "Charleston", group: "Jazz", hits: &[(0.0, 3.0), (6.0, 4.0)] },
+    Rhythm { id: "comp", name: "Comp", group: "Jazz", hits: &[(0.0, 2.0), (6.0, 2.0), (11.0, 2.0), (14.0, 2.0)] },
+    Rhythm { id: "bossa", name: "Bossa", group: "Jazz", hits: &[(0.0, 3.0), (3.0, 3.0), (6.0, 4.0), (10.0, 3.0), (13.0, 3.0)] },
+    Rhythm { id: "march", name: "March", group: "Cinematic", hits: &[(0.0, 4.0), (4.0, 2.0), (6.0, 2.0), (8.0, 4.0), (12.0, 2.0), (14.0, 2.0)] },
+    Rhythm { id: "heartbeat", name: "Heartbeat", group: "Cinematic", hits: &[(0.0, 2.0), (3.0, 5.0), (8.0, 2.0), (11.0, 5.0)] },
 ];
 
 /// The place of a rhythm in the list.
@@ -944,16 +975,19 @@ mod tests {
 
     #[test]
     fn rhythms_are_well_formed() {
-        assert_eq!(RHYTHMS.len(), 11);
+        assert_eq!(RHYTHMS.len(), 46);
         assert_eq!((RHYTHMS[0].id, rhythm_index("held"), rhythm_index("nothing")), ("held", Some(0), None));
         let ids: std::collections::HashSet<_> = RHYTHMS.iter().map(|r| r.id).collect();
         assert_eq!(ids.len(), RHYTHMS.len());
         for r in &RHYTHMS {
             assert!(RHYTHM_GROUPS.contains(&r.group), "{}", r.id);
-            assert!(!r.hits.is_empty() && r.hits.len() <= 8, "{}", r.id);
+            assert!(!r.hits.is_empty() && r.hits.len() <= 16, "{}", r.id);
             assert!(r.hits.iter().all(|&(start, length)| start >= 0.0 && length > 0.0 && start + length <= 16.0), "{}", r.id);
             assert!(r.hits.windows(2).all(|pair| pair[1].0 >= pair[0].0 + pair[0].1), "{}", r.id);
         }
+        // Every group has rhythms, and they are listed group by group.
+        let places: Vec<usize> = RHYTHMS.iter().filter_map(|r| RHYTHM_GROUPS.iter().position(|group| *group == r.group)).collect();
+        assert!(places.windows(2).all(|pair| pair[0] <= pair[1]) && (0..RHYTHM_GROUPS.len()).all(|group| places.contains(&group)));
     }
 
     #[test]
@@ -966,6 +1000,9 @@ mod tests {
         assert!(play(rhythm("offbeats"), 2, 7919).starts_with(offbeats));
         assert_eq!(play(rhythm("halves"), 1, 480), "0:60 48000:u 48000:60 ");
         assert_eq!(play(rhythm("dotted"), 1, 480), "0:60 18000:u 18000:60 36000:u 36000:60 ");
+        assert_eq!(play(rhythm("twofour"), 1, 480), "24000:60 42000:u 72000:60 90000:u ");
+        assert_eq!(play(rhythm("clave"), 1, 480), "0:60 18000:u 18000:60 36000:u 36000:60 60000:u 60000:60 72000:u 72000:60 ");
+        assert_eq!(play(rhythm("sixteenths"), 1, 480).matches(":60 ").count(), 16);
         assert_eq!(play(rhythm("held"), 2, 480), "0:60 96000:u 96000:67 ");
     }
 

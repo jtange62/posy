@@ -119,7 +119,7 @@ struct RhythmHit
 /** When in the bar a progression strikes its chord, and for how long. */
 struct Rhythm
 {
-    static constexpr int maxHits = 8;
+    static constexpr int maxHits = 16;
 
     const char* id;              // stable name used when saving
     const char* name;

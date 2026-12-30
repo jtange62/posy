@@ -57,9 +57,10 @@ The column on the right is about the key you are playing in.
   that are on). Clicking the handle shows the file instead. The files are kept in
   `Documents/Posy/MIDI`, named after the progression, key and rhythm.
 - **Rhythms.** The list under the progressions sets when in the bar the chords are
-  struck: held for the whole bar, halves, quarters, eighths, or patterns for house
-  (offbeats, piano, bounce), hip hop (boom bap, push) and trap (dotted, sparse). The
-  strip beside it shows the hits across one bar. The rhythm is used when the
+  struck. There are 46, grouped like the progressions: a Simple group (held for the whole
+  bar, halves, quarters, eighths, sixteenths ...) and patterns for each genre, from Pop and
+  Rock to Latin (dembow, clave), Jazz (Charleston, bossa) and Cinematic. Any rhythm works
+  with any progression. The strip beside it shows the hits across one bar. The rhythm is used when the
   progression plays and in the MIDI you drag out.
 - **Keyboard dots.** With Key lock on, a dot marks each key that belongs to the key,
   coral for the home note.

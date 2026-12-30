@@ -433,8 +433,8 @@ void testKey()
             const auto& allRhythms = rhythms();
             const auto rhythm = [&] (const char* id) { return &allRhythms[(size_t) rhythmIndex (id)]; };
 
-            check (allRhythms.size() == 11 && std::string (allRhythms[0].id) == "held" && rhythmIndex ("held") == 0 && rhythmIndex ("nothing") == -1,
-                   "Eleven rhythms, the first of them the held one");
+            check (allRhythms.size() == 46 && std::string (allRhythms[0].id) == "held" && rhythmIndex ("held") == 0 && rhythmIndex ("nothing") == -1,
+                   "46 rhythms, the first of them the held one");
 
             bool tidy = true;
             std::set<std::string> rhythmIds;
@@ -473,6 +473,30 @@ void testKey()
                    "The block size makes no difference to where the hits land");
             check (play (rhythm ("halves"), 1, block) == "0:60 48000:u 48000:60 ", "Halves strikes twice a bar: " + play (rhythm ("halves"), 1, block));
             check (play (rhythm ("dotted"), 1, block) == "0:60 18000:u 18000:60 36000:u 36000:60 ", "Dotted: " + play (rhythm ("dotted"), 1, block));
+            check (play (rhythm ("twofour"), 1, block) == "24000:60 42000:u 72000:60 90000:u ", "Two and four: " + play (rhythm ("twofour"), 1, block));
+            check (play (rhythm ("clave"), 1, block) == "0:60 18000:u 18000:60 36000:u 36000:60 60000:u 60000:60 72000:u 72000:60 ", "Clave: " + play (rhythm ("clave"), 1, block));
+            {
+                const auto sixteenths = play (rhythm ("sixteenths"), 1, block);
+                int strikes = 0;
+                for (size_t at = sixteenths.find (":60 "); at != std::string::npos; at = sixteenths.find (":60 ", at + 1))
+                    ++strikes;
+                check (strikes == 16, "Sixteenths strikes sixteen times a bar, got " + std::to_string (strikes));
+            }
+
+            // Every group has rhythms, and they are listed group by group.
+            {
+                bool grouped = true;
+                size_t place = 0;
+                std::set<std::string> used;
+                for (const auto& r : allRhythms)
+                {
+                    while (place < rhythmGroups().size() && std::string (rhythmGroups()[place]) != r.group)
+                        ++place;
+                    grouped = grouped && place < rhythmGroups().size();
+                    used.insert (r.group);
+                }
+                check (grouped && used.size() == rhythmGroups().size() && rhythmGroups().size() == 16, "The rhythms come in 16 groups, none of them empty");
+            }
             check (play (rhythm ("held"), 2, block) == play (nullptr, 2, block) && play (nullptr, 2, block) == "0:60 96000:u 96000:67 ", "Held is the whole bar, as with no rhythm");
 
             // Following a host: a hit is joined part-way through; a gap stays silent until the next hit.
