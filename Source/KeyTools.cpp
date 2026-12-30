@@ -285,6 +285,7 @@ std::string progressionLabel (const Progression& progression, Scale scale)
 int ProgressionPlayer::process (const ProgressionStep* steps, int numSteps, int numSamples, double sampleRate, double bpm, Event* events)
 {
     int count = 0;
+    syncedBar = noBar;
 
     if (numSteps <= 0)
     {
@@ -330,6 +331,57 @@ int ProgressionPlayer::process (const ProgressionStep* steps, int numSteps, int 
         press (steps[currentStep], (int) time, events, count);
     }
 
+    return count;
+}
+
+int ProgressionPlayer::processSynced (const ProgressionStep* steps, int numSteps, int numSamples, double sampleRate, double bpm,
+                                      long long barIndex, double beatsIntoBar, double beatsPerBar, Event* events)
+{
+    if (numSteps <= 0)
+        return process (steps, 0, numSamples, sampleRate, bpm, events);
+
+    int count = 0;
+    beatsPerBar = std::max (0.25, beatsPerBar);
+    beatsIntoBar = std::max (0.0, beatsIntoBar);
+    const double samplesPerBar = std::max (1.0, beatsPerBar * 60.0 / std::max (1.0, bpm) * sampleRate);
+
+    // A host works its position out afresh for every block, so a block can start
+    // a hair short of a bar line this player has already crossed (more than a
+    // hair while the tempo is changing). That is the new bar, not the old one again.
+    const double toBarLine = beatsPerBar - beatsIntoBar;
+    if (toBarLine < 1.0e-6 || (syncedBar != noBar && syncedBar == barIndex + 1 && toBarLine < 0.05))
+    {
+        ++barIndex;
+        beatsIntoBar = 0.0;
+    }
+
+    const auto stepOf = [numSteps] (long long bar) { return (int) (((bar % numSteps) + numSteps) % numSteps); };
+
+    // Starting, a jump or loop in the host, or the key or progression changed under the bar being played.
+    currentStep = stepOf (barIndex);
+    if (held < 0 || syncedBar != barIndex || held != steps[currentStep].note || heldExtensions != steps[currentStep].extensions)
+        press (steps[currentStep], 0, events, count);
+    syncedBar = barIndex;
+
+    double time = (1.0 - beatsIntoBar / beatsPerBar) * samplesPerBar;
+
+    for (;;)
+    {
+        // To the nearest sample: a bar line that rounds up to the end of this
+        // block is left for the start of the next one.
+        const auto at = std::lround (time);
+        if (at >= (long) numSamples)
+            break;
+
+        // Every bar is struck afresh, also when the chord repeats.
+        currentStep = stepOf (++barIndex);
+        press (steps[currentStep], (int) at, events, count);
+        syncedBar = barIndex;
+        time += samplesPerBar;
+    }
+
+    // Where counting would carry on from, should the host stop being followed.
+    position = samplesPerBar - (time - (double) numSamples);
     return count;
 }
 

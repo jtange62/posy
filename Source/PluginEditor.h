@@ -139,12 +139,17 @@ private:
     posy::Triad soundingTriad = posy::Triad::Major;
 };
 
-/** Starts and stops the progression: a triangle, or a square while playing. */
+/** Starts and stops the progression: a triangle, or a square while playing.
+    While it waits for the host to play again it is drawn as an outline. */
 class PlayButton final : public juce::Button
 {
 public:
     PlayButton() : juce::Button ("Play") {}
+    void setWaiting (bool);
     void paintButton (juce::Graphics&, bool over, bool down) override;
+
+private:
+    bool waiting = false;
 };
 
 /** Drag it into a DAW to drop the chosen progression there as a MIDI clip. */
@@ -251,7 +256,7 @@ private:
     juce::String keyText;
     juce::Rectangle<int> keyPanel, progressionPanel, stepsArea;
     int lastKeyRoot = -1, lastScale = -1, lastProgression = -2, lastStep = -2;
-    bool lastPlaying = false, lastKeyLock = false;
+    bool lastPlaying = false, lastWaiting = false, lastKeyLock = false;
 
     juce::OwnedArray<PadButton> pads;
     juce::OwnedArray<juce::TextButton> modeButtons;
