@@ -370,6 +370,60 @@ int main (int argc, char* argv[])
             check (chordNow().isEmpty() && ! processor.isProgressionPlaying(), "Off again");
         }
 
+        // Rhythms: when in the bar the progression strikes its chords. (A sixteenth is 6000 samples.)
+        auto& rhythmList = *dynamic_cast<juce::ComboBox*> (editor->findChildWithID ("rhythmList"));
+        {
+            check (processor.rhythm() == 0 && rhythmList.getText() == "Held", "The rhythm starts as Held");
+            rhythmList.setSelectedId (posy::rhythmIndex ("offbeats") + 1, juce::sendNotificationSync);
+            pump (60);
+            check (processor.rhythm() == posy::rhythmIndex ("offbeats") && rhythmList.getText() == "Offbeats", "Choosing a rhythm sets it");
+
+            play.onClick();
+            run (10);
+            check (chordNow().isEmpty() && processor.progressionStep() == 0, "Offbeats is silent on the beat, with the bar still lit");
+            run (20);
+            check (chordNow() == "C", "and strikes on the 'and', got " + chordNow());
+            run (15);
+            check (chordNow().isEmpty(), "then lets go before the next beat");
+            play.onClick();
+            run (2);
+
+            // The rhythm is part of the saved state.
+            {
+                juce::MemoryBlock state;
+                processor.getStateInformation (state);
+                processor.setRhythm (0);
+                processor.setStateInformation (state.getData(), (int) state.getSize());
+                pump (60);
+                check (processor.rhythm() == posy::rhythmIndex ("offbeats") && rhythmList.getText() == "Offbeats", "The rhythm survives a state save and reload");
+            }
+
+            // The MIDI handle writes the clip in the rhythm.
+            const auto midiFolder = folder.getChildFile ("midi-test");
+            midiFolder.deleteRecursively();
+            posyEditor->setMidiFolder (midiFolder);
+            const auto file = midiDrag.onFileNeeded();
+            check (file.getFileName() == "Pop in C major (Offbeats).mid", "The MIDI file is named for its rhythm, got " + file.getFileName());
+
+            juce::MidiFile midiFile;
+            juce::FileInputStream stream (file);
+            int ons = 0;
+            double firstOn = -1.0;
+            if (stream.openedOk() && midiFile.readFrom (stream) && midiFile.getNumTracks() == 1)
+                for (int i = 0; i < midiFile.getTrack (0)->getNumEvents(); ++i)
+                    if (const auto& m = midiFile.getTrack (0)->getEventPointer (i)->message; m.isNoteOn())
+                    {
+                        firstOn = firstOn < 0.0 ? m.getTimeStamp() : firstOn;
+                        ++ons;
+                    }
+            check (ons == 64 && firstOn == 240.0, "and holds sixteen offbeat chords, the first half a beat in");
+            midiFolder.deleteRecursively();
+
+            rhythmList.setSelectedId (1, juce::sendNotificationSync);
+            pump (60);
+            check (processor.rhythm() == 0, "Back to Held");
+        }
+
         // Minor keys have their own progressions, so the choice is cleared.
         circle.onKeyChosen (9, true);
         pump (80);
@@ -378,14 +432,24 @@ int main (int argc, char* argv[])
         check (! midiDrag.isEnabled(), "With no progression the MIDI handle is off again");
         ok = save (*editor, folder.getChildFile ("posy-key-minor.png")) && ok;
 
-        // A house progression in A minor, for the picture, and its list.
+        // A house progression in A minor in a house rhythm, for the picture, and its list.
         progressionList.setSelectedId (posy::progressionIndex ("house-deep") + 2, juce::sendNotificationSync);
+        rhythmList.setSelectedId (posy::rhythmIndex ("piano") + 1, juce::sendNotificationSync);
         pump (60);
         play.onClick();
         run (47 + 188);
         pump (80);
         check (chordNow() == "Dm9", "Deep in A minor reaches Dm9 in bar two, got " + chordNow());
         ok = save (*editor, folder.getChildFile ("posy-genre.png")) && ok;
+
+        save (*editor, folder.getChildFile ("posy-12-bar.png"));
+        rhythmList.showPopup();
+        pump (200);
+        for (int i = 0; i < juce::Desktop::getInstance().getNumComponents(); ++i)
+            if (auto* popup = juce::Desktop::getInstance().getComponent (i); popup != nullptr && popup != editor.get())
+                ok = save (*popup, folder.getChildFile ("posy-rhythm-list-" + juce::String (i) + ".png")) && ok;
+        juce::PopupMenu::dismissAllActiveMenus();
+        pump (60);
 
         progressionList.showPopup();
         pump (200);
@@ -397,7 +461,14 @@ int main (int argc, char* argv[])
 
         play.onClick();
         run (2);
+
+        // A long progression, to see its two rows of chords.
+        progressionList.setSelectedId (posy::progressionIndex ("minor-blues") + 2, juce::sendNotificationSync);
+        pump (80);
+        ok = save (*editor, folder.getChildFile ("posy-12-bar.png")) && ok;
+
         progressionList.setSelectedId (1, juce::sendNotificationSync);
+        rhythmList.setSelectedId (1, juce::sendNotificationSync);
         pump (60);
     }
 

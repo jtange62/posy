@@ -2,7 +2,7 @@
 
 use crate::chord::{ChordSpec, Quality, Scale, Spread, VoicingMode, EXT_6, EXT_9, EXT_MAJ7, EXT_MIN7};
 use crate::fx::{Chorus, Delay, Reverb, Smoothed};
-use crate::key::{Player, Steps};
+use crate::key::{Player, Steps, RHYTHMS};
 use crate::performer::{ArpPattern, Display, KeyEvent, NoteEvent, PerformSettings, Performer, PlayMode, Timed};
 use crate::synth::{sound_index, Synth, SynthSettings, SOUNDS};
 use serde::{Deserialize, Serialize};
@@ -213,6 +213,8 @@ pub enum Msg {
     SustainPedal(bool),
     /// The progression to play, as the keys it presses; `None` stops it.
     Progression(Option<Steps>),
+    /// The rhythm the progression is played in, as a place in the list.
+    Rhythm(usize),
 }
 
 pub struct Engine {
@@ -221,6 +223,7 @@ pub struct Engine {
     tempo: f64,
     performer: Performer,
     progression: Option<Steps>,
+    rhythm: usize,
     player: Player,
     synth: Synth,
     chorus: Chorus,
@@ -247,6 +250,7 @@ impl Engine {
             tempo: 120.0,
             performer: Performer::new(),
             progression: None,
+            rhythm: 0,
             player: Player::default(),
             synth: Synth::new(sample_rate),
             chorus: Chorus::new(sample_rate),
@@ -271,6 +275,7 @@ impl Engine {
             Msg::Bend(semitones) => self.synth.set_pitch_bend(semitones),
             Msg::SustainPedal(down) => self.synth.set_sustain_pedal(down),
             Msg::Progression(steps) => self.progression = steps,
+            Msg::Rhythm(index) => self.rhythm = index.min(RHYTHMS.len() - 1),
         }
     }
 
@@ -296,7 +301,7 @@ impl Engine {
         right.fill(0.0);
 
         // The progression presses its keys after any that arrived from outside.
-        self.player.process(self.progression.as_ref(), &mut self.keys, n, self.sample_rate as f64, self.tempo);
+        self.player.process(self.progression.as_ref(), &RHYTHMS[self.rhythm], &mut self.keys, n, self.sample_rate as f64, self.tempo);
 
         // Keys in, chord notes out.
         self.notes.clear();
@@ -513,6 +518,33 @@ mod progression_tests {
         assert_eq!(engine.display().chord, None);
         assert_eq!(engine.display().progression_step, None);
         assert!(left.iter().all(|s| s.abs() < 1.0e-3), "silent after stopping");
+    }
+
+    #[test]
+    fn a_rhythm_leaves_gaps_between_its_hits() {
+        let mut engine = Engine::new(48_000.0);
+        engine.handle(Msg::Params(Params { key_lock: true, reverb: 0.0, chorus: 0.0, delay: 0.0, ..Params::default() }));
+        engine.handle(Msg::Tempo(120.0)); // a sixteenth is 6000 samples
+        engine.handle(Msg::Rhythm(crate::key::rhythm_index("offbeats").unwrap()));
+        engine.handle(Msg::Progression(Some(PROGRESSIONS[0].steps(0, Scale::Major))));
+
+        // Offbeats: nothing on the beat, the chord on the "and".
+        let (mut left, mut right) = (vec![0.0f32; 6_000], vec![0.0f32; 6_000]);
+        let mut heard = Vec::new();
+        let mut held = Vec::new();
+        for _ in 0..8 {
+            engine.process(&mut left, &mut right);
+            heard.push(left.iter().any(|s| s.abs() > 0.01));
+            held.push(engine.display().chord.is_some());
+            assert_eq!(engine.display().progression_step, Some(0), "the bar stays lit between hits");
+        }
+        assert_eq!(heard[..3], [false, false, true], "silent until the first offbeat");
+        assert_eq!(held, [false, false, true, false, false, false, true, false], "the key is down for the hit only");
+
+        // Stopping between hits still makes hand-played keys plain triads.
+        engine.handle(Msg::Progression(None));
+        engine.process(&mut left, &mut right);
+        assert_eq!(engine.display().progression_step, None);
     }
 
     #[test]

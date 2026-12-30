@@ -54,6 +54,9 @@ public:
     /** Chooses a progression by its place in the list; -1 for none. It is kept in the saved state. */
     void setProgression (int index);
     int progression() const               { return chosenProgression.load (std::memory_order_relaxed); }
+    /** Chooses the rhythm the progression is played in, by its place in the list. It is kept in the saved state. */
+    void setRhythm (int index);
+    int rhythm() const                    { return chosenRhythm.load (std::memory_order_relaxed); }
     void setProgressionPlaying (bool);
     bool isProgressionPlaying() const     { return progressionPlaying.load (std::memory_order_relaxed); }
     /** The bar of the progression being played, or -1. */
@@ -77,7 +80,7 @@ private:
     float param (const char* id) const;
     void processDelay (juce::AudioBuffer<float>&, double bpm);
 
-    std::atomic<int> chosenProgression { -1 }, playingStep { -1 };
+    std::atomic<int> chosenProgression { -1 }, playingStep { -1 }, chosenRhythm { 0 };
     std::atomic<bool> progressionPlaying { false }, waitingForHost { false };
     posy::ProgressionPlayer progressionPlayer;
     bool followedHost = false;   // audio thread: the progression was last played along with the host

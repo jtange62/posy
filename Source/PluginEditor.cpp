@@ -782,6 +782,22 @@ PosyEditor::PosyEditor (PosyProcessor& p)
         processor.setProgressionPlaying (shouldPlay);
     };
 
+    // The rhythm the progression is played in, by group.
+    rhythmBox.setComponentID ("rhythmList");
+    {
+        const auto& allRhythms = posy::rhythms();
+        for (const char* group : posy::rhythmGroups())
+        {
+            rhythmBox.addSectionHeading (group);
+            for (size_t i = 0; i < allRhythms.size(); ++i)
+                if (juce::String (allRhythms[i].group) == group)
+                    rhythmBox.addItem (allRhythms[i].name, (int) i + 1);
+        }
+    }
+    rhythmBox.setTooltip ("When in the bar the progression strikes its chords");
+    rhythmBox.onChange = [this] { processor.setRhythm (rhythmBox.getSelectedId() - 1); };
+    addAndMakeVisible (rhythmBox);
+
     midiDrag.setComponentID ("progressionMidi");
     midiFolder = posy::userMidiFolder();
     midiDrag.onFileNeeded = [this] { return processor.writeProgressionMidi (midiFolder); };
@@ -990,6 +1006,14 @@ void PosyEditor::updateKeySection (uint32_t chordBits, bool chordChanged)
 
     if (keyChanged || keyLock != lastKeyLock)
         keyboard.setScaleShown (keyLock, keyRoot, scale);
+
+    const int rhythm = processor.rhythm();
+    if (firstUpdate || rhythm != lastRhythm)
+    {
+        rhythmBox.setSelectedId (rhythm + 1, juce::dontSendNotification);
+        repaint (progressionPanel);
+    }
+    lastRhythm = rhythm;
 
     if (firstUpdate || playing != lastPlaying || waiting != lastWaiting || step != lastStep)
     {
@@ -1353,7 +1377,7 @@ void PosyEditor::paint (juce::Graphics& g)
     {
         g.setColour (colours::muted);
         g.setFont (font (12.0f));
-        g.drawFittedText ("Pick a progression to hear it in this key,\none chord to a bar.", stepsArea.withHeight (60),
+        g.drawFittedText ("Pick a progression to hear it in this key,\none chord to a bar.", stepsArea,
                           juce::Justification::centred, 2);
     }
     else
@@ -1363,27 +1387,53 @@ void PosyEditor::paint (juce::Graphics& g)
         const float gap = 4.0f;
         const float width = ((float) stepsArea.getWidth() - (float) (perRow - 1) * gap) / (float) perRow;
 
+        // One row of full-height chips, or two shorter rows for the long progressions.
+        const bool twoRows = count > perRow;
+        const float height = twoRows ? 18.0f : 30.0f;
+        const float top = (float) stepsArea.getY() + (twoRows ? 0.0f : ((float) stepsArea.getHeight() - height) * 0.5f);
+
         for (int i = 0; i < count; ++i)
         {
             const juce::Rectangle<float> cell ((float) stepsArea.getX() + (float) (i % perRow) * (width + gap),
-                                               (float) stepsArea.getY() + (float) (i / perRow) * 34.0f, width, 30.0f);
+                                               top + (float) (i / perRow) * (height + 4.0f), width, height);
             const bool current = lastPlaying && i == lastStep;
 
             g.setColour (current ? colours::gold : colours::pad.interpolatedWith (colours::teal, 0.38f));
-            g.fillRoundedRectangle (cell, 7.0f);
+            g.fillRoundedRectangle (cell, twoRows ? 5.0f : 7.0f);
             g.setColour (current ? colours::background : colours::text);
-            g.setFont (font (12.5f, true));
+            g.setFont (font (twoRows ? 11.5f : 12.5f, true));
             g.drawText (stepNames[i], cell, juce::Justification::centred, false);
         }
+    }
 
-        if (count <= perRow)
+    // The chosen rhythm, drawn as its hits across one bar of sixteen steps.
+    if (lastWaiting)
+    {
+        g.setColour (colours::coral);
+        g.setFont (font (11.5f));
+        g.drawFittedText ("Waiting for your DAW to play", rhythmArea, juce::Justification::centred, 2);
+    }
+    else
+    {
+        const auto& allRhythms = posy::rhythms();
+        const auto& rhythm = allRhythms[(size_t) juce::jlimit (0, (int) allRhythms.size() - 1, lastRhythm)];
+        const auto lane = rhythmArea.toFloat().withSizeKeepingCentre ((float) rhythmArea.getWidth(), 14.0f);
+
+        g.setColour (colours::pad);
+        g.fillRoundedRectangle (lane, 4.0f);
+
+        // A tick on each beat.
+        g.setColour (colours::muted.withAlpha (0.35f));
+        for (int beat = 1; beat < 4; ++beat)
+            g.fillRect (lane.getX() + lane.getWidth() * (float) beat / 4.0f - 0.5f, lane.getY() + 3.0f, 1.0f, lane.getHeight() - 6.0f);
+
+        g.setColour (colours::teal);
+        for (int h = 0; h < rhythm.numHits; ++h)
         {
-            // Room under a single row to say what the MIDI handle is for.
-            g.setColour (colours::muted);
-            g.setFont (font (11.5f));
-            g.drawText (lastWaiting ? "Waiting for your DAW to play" : "Drag MIDI onto a track to keep these chords",
-                        stepsArea.withTrimmedTop (36).withHeight (28),
-                        juce::Justification::centred, false);
+            const float start = rhythm.hits[h].start / 16.0f;
+            const float end = juce::jmin (1.0f, (rhythm.hits[h].start + rhythm.hits[h].length) / 16.0f);
+            g.fillRoundedRectangle (lane.getX() + start * lane.getWidth() + 1.0f, lane.getY() + 2.0f,
+                                    juce::jmax (3.0f, (end - start) * lane.getWidth() - 2.0f), lane.getHeight() - 4.0f, 3.0f);
         }
     }
 
@@ -1459,14 +1509,19 @@ void PosyEditor::resized()
 
         auto inner = progressionPanel.reduced (14, 0).withTrimmedTop (34).withTrimmedBottom (12);
         keyChords.setBounds (inner.removeFromTop (42));
-        inner.removeFromTop (10);
+        inner.removeFromTop (8);
         auto row = inner.removeFromTop (28);
         playButton.setBounds (row.removeFromRight (34));
         row.removeFromRight (6);
         midiDrag.setBounds (row.removeFromRight (34));
         row.removeFromRight (6);
         progressionBox.setBounds (row);
-        inner.removeFromTop (8);
+        inner.removeFromTop (6);
+        auto rhythmRow = inner.removeFromTop (28);
+        rhythmBox.setBounds (rhythmRow.removeFromLeft (118));
+        rhythmRow.removeFromLeft (8);
+        rhythmArea = rhythmRow;
+        inner.removeFromTop (6);
         stepsArea = inner;
     }
 

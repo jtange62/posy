@@ -247,15 +247,15 @@ private:
 
     CircleOfFifths circle;
     KeyChordStrip keyChords;
-    juce::ComboBox progressionBox;
+    juce::ComboBox progressionBox, rhythmBox;
     PlayButton playButton;
     MidiDragHandle midiDrag;
     juce::File midiFolder;
     juce::TooltipWindow tooltips { this, 500 };
     juce::StringArray stepNames;
     juce::String keyText;
-    juce::Rectangle<int> keyPanel, progressionPanel, stepsArea;
-    int lastKeyRoot = -1, lastScale = -1, lastProgression = -2, lastStep = -2;
+    juce::Rectangle<int> keyPanel, progressionPanel, stepsArea, rhythmArea;
+    int lastKeyRoot = -1, lastScale = -1, lastProgression = -2, lastStep = -2, lastRhythm = -1;
     bool lastPlaying = false, lastWaiting = false, lastKeyLock = false;
 
     juce::OwnedArray<PadButton> pads;

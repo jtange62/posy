@@ -26,6 +26,9 @@ void check (bool condition, const std::string& what);
 // The size and FNV-1a hash of the MIDI file for "Pop" in C major with default settings.
 constexpr size_t CLIP_SIZE = 184;
 constexpr uint32_t CLIP_HASH = 4154231313u;
+// The same for "Deep" with default settings in the "Piano" rhythm.
+constexpr size_t RHYTHM_CLIP_SIZE = 1141;
+constexpr uint32_t RHYTHM_CLIP_HASH = 973933692u;
 
 void testKey()
 {
@@ -392,7 +395,108 @@ void testKey()
             n = handover.processSynced (inC, 4, block, 48000.0, 120.0, 0, 1.0, 4.0, events);
             check (n == 2 && events[1].note == 60, "When the host starts, the chord is struck with it");
             n = handover.process (inC, 4, block, 48000.0, 120.0, events);
-            check (n == 0 && handover.step() == 0, "Going back to counting carries on from the same bar");
+            check (n == 2 && events[1].note == 60 && handover.step() == 0, "Going back to counting carries on from the same bar");
+            n = handover.process (inC, 4, block, 48000.0, 120.0, events);
+            check (n == 0, "and then holds the chord");
+        }
+
+        // Rhythms: the bar's key goes down on each hit and comes up at its end.
+        {
+            const auto& allRhythms = rhythms();
+            const auto rhythm = [&] (const char* id) { return &allRhythms[(size_t) rhythmIndex (id)]; };
+
+            check (allRhythms.size() == 11 && std::string (allRhythms[0].id) == "held" && rhythmIndex ("held") == 0 && rhythmIndex ("nothing") == -1,
+                   "Eleven rhythms, the first of them the held one");
+
+            bool tidy = true;
+            std::set<std::string> rhythmIds;
+            for (const auto& r : allRhythms)
+            {
+                rhythmIds.insert (r.id);
+                tidy = tidy && r.numHits >= 1 && r.numHits <= Rhythm::maxHits;
+                tidy = tidy && std::find_if (rhythmGroups().begin(), rhythmGroups().end(), [&] (const char* g) { return std::string (g) == r.group; }) != rhythmGroups().end();
+
+                for (int h = 0; h < r.numHits; ++h)
+                {
+                    tidy = tidy && r.hits[h].start >= 0.0f && r.hits[h].length > 0.0f && r.hits[h].start + r.hits[h].length <= 16.0f;
+                    tidy = tidy && (h == 0 || r.hits[h].start >= r.hits[h - 1].start + r.hits[h - 1].length);
+                }
+            }
+            check (tidy && rhythmIds.size() == allRhythms.size(), "Rhythms are well formed: hits in order, inside the bar, not overlapping");
+
+            // Every edge of a rhythm over some bars, as "time:note" for a key going down and "time:u" for one coming up.
+            const auto play = [&] (const Rhythm* r, int bars, int blockSize)
+            {
+                ProgressionPlayer p;
+                std::string log;
+                for (int sample = 0; sample < bars * bar; sample += blockSize)
+                {
+                    const int n = p.process (inC, 4, blockSize, 48000.0, 120.0, events, r);
+                    for (int i = 0; i < n; ++i)
+                        log += std::to_string (sample + events[i].time) + ":" + (events[i].down ? std::to_string (events[i].note) : std::string ("u")) + " ";
+                }
+                return log;
+            };
+
+            const std::string offbeats = "12000:60 21000:u 36000:60 45000:u 60000:60 69000:u 84000:60 93000:u "
+                                         "108000:67 117000:u 132000:67 141000:u 156000:67 165000:u 180000:67 189000:u ";
+            check (play (rhythm ("offbeats"), 2, block) == offbeats, "Offbeats strikes on the 'and' of each beat: " + play (rhythm ("offbeats"), 2, block));
+            check (play (rhythm ("offbeats"), 2, 512) == offbeats && play (rhythm ("offbeats"), 2, 7919) .substr (0, offbeats.size()) == offbeats,
+                   "The block size makes no difference to where the hits land");
+            check (play (rhythm ("halves"), 1, block) == "0:60 48000:u 48000:60 ", "Halves strikes twice a bar: " + play (rhythm ("halves"), 1, block));
+            check (play (rhythm ("dotted"), 1, block) == "0:60 18000:u 18000:60 36000:u 36000:60 ", "Dotted: " + play (rhythm ("dotted"), 1, block));
+            check (play (rhythm ("held"), 2, block) == play (nullptr, 2, block) && play (nullptr, 2, block) == "0:60 96000:u 96000:67 ", "Held is the whole bar, as with no rhythm");
+
+            // Following a host: a hit is joined part-way through; a gap stays silent until the next hit.
+            ProgressionPlayer p;
+            int n = p.processSynced (inC, 4, block, 48000.0, 120.0, 2, 0.25, 4.0, events, rhythm ("offbeats"));
+            check (n == 0 && p.step() == 2, "Joining between hits plays nothing yet, but the bar is known");
+            n = p.processSynced (inC, 4, block, 48000.0, 120.0, 2, 0.49, 4.0, events, rhythm ("offbeats"));
+            check (n == 1 && events[0].down && events[0].note == 69 && events[0].time == 240, "The next hit lands on its sixteenth");
+            n = p.processSynced (inC, 4, block, 48000.0, 120.0, 5, 1.6, 4.0, events, rhythm ("offbeats"));
+            check (n == 2 && ! events[0].down && events[1].down && events[1].note == 67 && events[1].time == 0, "A jump into the middle of a hit strikes it at once");
+
+            // Changing the rhythm under a held chord.
+            n = p.processSynced (inC, 4, block, 48000.0, 120.0, 5, 1.62, 4.0, events, rhythm ("halves"));
+            check (n == 2 && events[1].down && events[1].note == 67, "A change of rhythm strikes the chord afresh where the new rhythm has a hit");
+            n = p.processSynced (inC, 4, block, 48000.0, 120.0, 5, 1.64, 4.0, events, rhythm ("offbeats"));
+            n += p.processSynced (inC, 4, block, 48000.0, 120.0, 5, 1.95, 4.0, events, rhythm ("offbeats"));
+            check (p.step() == 1, "and the bar stays lit between hits");
+
+            // In 3/4 the hits that would fall after the bar line are left out.
+            ProgressionPlayer waltzQuarters;
+            std::string threeFour;
+            n = waltzQuarters.processSynced (inC, 4, 72000, 48000.0, 120.0, 0, 0.0, 3.0, events, rhythm ("quarters"));
+            for (int i = 0; i < n; ++i)
+                threeFour += std::to_string (events[i].time) + (events[i].down ? "d " : "u ");
+            check (threeFour == "0d 18000u 24000d 42000u 48000d 66000u ", "Quarters in 3/4 is three hits: " + threeFour);
+
+            // Stopping between hits sends nothing, and the bar is no longer lit.
+            ProgressionPlayer quiet;
+            quiet.process (inC, 4, block, 48000.0, 120.0, events, rhythm ("offbeats"));
+            check (quiet.step() == 0 && quiet.process (inC, 0, block, 48000.0, 120.0, events) == 0 && quiet.step() == -1, "Stopping between hits has nothing to let go");
+
+            // The clip follows the rhythm.
+            const auto clip = progressionClip (all[(size_t) progressionIndex ("pop")], ChordSpec {}, rhythm ("offbeats"));
+            bool placed = clip.size() == 64;
+            for (size_t i = 0; placed && i < clip.size(); ++i)
+            {
+                const auto hit = i / 4;      // four notes to a chord
+                placed = clip[i].start == (double) (hit / 4) * 4.0 + 0.5 + (double) (hit % 4) && clip[i].length == 0.375;
+            }
+            check (placed, "The clip of Pop in offbeats is sixteen short chords on the 'and' of each beat");
+            check (progressionClip (all[(size_t) progressionIndex ("pop")], ChordSpec {}, rhythm ("held")).size() == 16, "Held leaves the clip as it was");
+            check (progressionClipName (all[(size_t) progressionIndex ("pop")], 0, Scale::Major, rhythm ("offbeats")) == "Pop in C major (Offbeats)"
+                       && progressionClipName (all[(size_t) progressionIndex ("pop")], 0, Scale::Major, rhythm ("held")) == "Pop in C major",
+                   "A clip in a rhythm is named for it");
+
+            // The same bytes as the Rust app writes for a clip in a rhythm.
+            const auto pianoBytes = midiFileBytes (progressionClip (all[(size_t) progressionIndex ("house-deep")], ChordSpec {}, rhythm ("piano")), "Deep in C major (Piano)");
+            uint32_t pianoHash = 2166136261u;
+            for (const auto b : pianoBytes)
+                pianoHash = (pianoHash ^ b) * 16777619u;
+            check (pianoBytes.size() == RHYTHM_CLIP_SIZE && pianoHash == RHYTHM_CLIP_HASH,
+                   "The MIDI file of a clip in a rhythm matches the Rust app's: " + std::to_string (pianoBytes.size()) + " bytes, hash " + std::to_string (pianoHash));
         }
 
         // What a bar adds to its chord travels with the key press.

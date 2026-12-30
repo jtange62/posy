@@ -33,6 +33,22 @@ namespace
     const char* const house   = "House";
     const char* const rnb     = "R&B";
     const char* const lofi    = "Lo-fi";
+
+    // The groups the rhythms are listed in.
+    const char* const simpleRhythms = "Simple";
+    const char* const houseRhythms  = "House";
+    const char* const hipHopRhythms = "Hip hop";
+    const char* const trapRhythms   = "Trap";
+
+    // What plays when no rhythm is given: the chord lasts the whole bar.
+    const Rhythm heldRhythm { "held", "Held", simpleRhythms, 1, { { 0.0f, 16.0f } } };
+
+    /** When a hit ends, in beats from the start of its bar. */
+    double hitEnd (const RhythmHit& hit, double beatsPerBar)
+    {
+        const double end = (double) hit.start + (double) hit.length;
+        return end >= 16.0 - 1.0e-6 ? beatsPerBar : std::min (end * 0.25, beatsPerBar);
+    }
 }
 
 std::optional<Triad> triadFromIntervals (uint32_t mask)
@@ -282,121 +298,252 @@ std::string progressionLabel (const Progression& progression, Scale scale)
 }
 
 //==============================================================================
-int ProgressionPlayer::process (const ProgressionStep* steps, int numSteps, int numSamples, double sampleRate, double bpm, Event* events)
+const std::vector<Rhythm>& rhythms()
+{
+    // Keep in step with RHYTHMS in posy-rs/src/key.rs.
+    static const std::vector<Rhythm> all {
+        heldRhythm,
+        { "halves",   "Halves",   simpleRhythms, 2, { { 0, 8 }, { 8, 8 } } },
+        { "quarters", "Quarters", simpleRhythms, 4, { { 0, 3 }, { 4, 3 }, { 8, 3 }, { 12, 3 } } },
+        { "eighths",  "Eighths",  simpleRhythms, 8, { { 0, 1.5f }, { 2, 1.5f }, { 4, 1.5f }, { 6, 1.5f }, { 8, 1.5f }, { 10, 1.5f }, { 12, 1.5f }, { 14, 1.5f } } },
+
+        { "offbeats", "Offbeats", houseRhythms,  4, { { 2, 1.5f }, { 6, 1.5f }, { 10, 1.5f }, { 14, 1.5f } } },
+        { "piano",    "Piano",    houseRhythms,  6, { { 0, 2.5f }, { 3, 2.5f }, { 6, 2 }, { 8, 2.5f }, { 11, 2.5f }, { 14, 2 } } },
+        { "bounce",   "Bounce",   houseRhythms,  5, { { 0, 2 }, { 3, 2 }, { 8, 2 }, { 11, 2 }, { 14, 2 } } },
+
+        { "boombap",  "Boom bap", hipHopRhythms, 3, { { 0, 6 }, { 7, 1 }, { 10, 6 } } },
+        { "push",     "Push",     hipHopRhythms, 2, { { 0, 6 }, { 6, 10 } } },
+
+        { "dotted",   "Dotted",   trapRhythms,   3, { { 0, 3 }, { 3, 3 }, { 6, 10 } } },
+        { "sparse",   "Sparse",   trapRhythms,   3, { { 0, 6 }, { 11, 1 }, { 14, 2 } } },
+    };
+    return all;
+}
+
+const std::vector<const char*>& rhythmGroups()
+{
+    static const std::vector<const char*> groups { simpleRhythms, houseRhythms, hipHopRhythms, trapRhythms };
+    return groups;
+}
+
+int rhythmIndex (const std::string& id)
+{
+    const auto& all = rhythms();
+    for (size_t i = 0; i < all.size(); ++i)
+        if (id == all[i].id)
+            return (int) i;
+    return -1;
+}
+
+//==============================================================================
+int ProgressionPlayer::stop (Event* events)
 {
     int count = 0;
-    syncedBar = noBar;
 
+    if (held >= 0)
+        events[count++] = { 0, held, false, 0u };
+
+    active = false;
+    held = -1;
+    heldExtensions = 0;
+    currentStep = 0;
+    soundingHit = -1;
+    soundingRhythm = nullptr;
+    haveEdge = false;
+    return count;
+}
+
+int ProgressionPlayer::process (const ProgressionStep* steps, int numSteps, int numSamples, double sampleRate, double bpm,
+                                Event* events, const Rhythm* rhythm)
+{
     if (numSteps <= 0)
-    {
-        if (held >= 0)
-            events[count++] = { 0, held, false, 0u };
+        return stop (events);
 
-        held = -1;
-        heldExtensions = 0;
-        currentStep = 0;
-        position = 0.0;
-        return count;
+    if (! active)
+    {
+        ownBar = 0;
+        ownBeats = 0.0;
     }
 
-    const double stepLength = std::max (1.0, beatsPerStep * 60.0 / std::max (1.0, bpm) * sampleRate);
+    const double samplesPerBeat = std::max (1.0e-3, 60.0 / std::max (1.0, bpm) * sampleRate);
+    const int count = run (steps, numSteps, numSamples, samplesPerBeat, ownBar, ownBeats, beatsPerStep,
+                           rhythm != nullptr ? *rhythm : heldRhythm, false, events);
 
-    // Starting, or the key or progression changed under the step being played.
-    if (held < 0)
+    ownBeats += (double) numSamples / samplesPerBeat;
+    while (ownBeats >= beatsPerStep)
     {
-        currentStep = 0;
-        position = 0.0;
-    }
-
-    currentStep %= numSteps;
-    if (held != steps[currentStep].note || heldExtensions != steps[currentStep].extensions)
-        press (steps[currentStep], 0, events, count);
-
-    double time = 0.0;
-
-    for (;;)
-    {
-        const double toNext = stepLength - position;
-
-        if (time + toNext >= (double) numSamples)
-        {
-            position += (double) numSamples - time;
-            break;
-        }
-
-        time += toNext;
-        position = 0.0;
-        currentStep = (currentStep + 1) % numSteps;
-        // Every bar is struck afresh, also when the chord repeats.
-        press (steps[currentStep], (int) time, events, count);
+        ownBeats -= beatsPerStep;
+        ++ownBar;
     }
 
     return count;
 }
 
 int ProgressionPlayer::processSynced (const ProgressionStep* steps, int numSteps, int numSamples, double sampleRate, double bpm,
-                                      long long barIndex, double beatsIntoBar, double beatsPerBar, Event* events)
+                                      long long barIndex, double beatsIntoBar, double beatsPerBar,
+                                      Event* events, const Rhythm* rhythm)
 {
     if (numSteps <= 0)
-        return process (steps, 0, numSamples, sampleRate, bpm, events);
+        return stop (events);
 
-    int count = 0;
     beatsPerBar = std::max (0.25, beatsPerBar);
-    beatsIntoBar = std::max (0.0, beatsIntoBar);
-    const double samplesPerBar = std::max (1.0, beatsPerBar * 60.0 / std::max (1.0, bpm) * sampleRate);
-
-    // A host works its position out afresh for every block, so a block can start
-    // a hair short of a bar line this player has already crossed (more than a
-    // hair while the tempo is changing). That is the new bar, not the old one again.
-    const double toBarLine = beatsPerBar - beatsIntoBar;
-    if (toBarLine < 1.0e-6 || (syncedBar != noBar && syncedBar == barIndex + 1 && toBarLine < 0.05))
-    {
-        ++barIndex;
-        beatsIntoBar = 0.0;
-    }
-
-    const auto stepOf = [numSteps] (long long bar) { return (int) (((bar % numSteps) + numSteps) % numSteps); };
-
-    // Starting, a jump or loop in the host, or the key or progression changed under the bar being played.
-    currentStep = stepOf (barIndex);
-    if (held < 0 || syncedBar != barIndex || held != steps[currentStep].note || heldExtensions != steps[currentStep].extensions)
-        press (steps[currentStep], 0, events, count);
-    syncedBar = barIndex;
-
-    double time = (1.0 - beatsIntoBar / beatsPerBar) * samplesPerBar;
-
-    for (;;)
-    {
-        // To the nearest sample: a bar line that rounds up to the end of this
-        // block is left for the start of the next one.
-        const auto at = std::lround (time);
-        if (at >= (long) numSamples)
-            break;
-
-        // Every bar is struck afresh, also when the chord repeats.
-        currentStep = stepOf (++barIndex);
-        press (steps[currentStep], (int) at, events, count);
-        syncedBar = barIndex;
-        time += samplesPerBar;
-    }
+    beatsIntoBar = std::clamp (beatsIntoBar, 0.0, beatsPerBar);
+    const double samplesPerBeat = std::max (1.0e-3, 60.0 / std::max (1.0, bpm) * sampleRate);
+    const int count = run (steps, numSteps, numSamples, samplesPerBeat, barIndex, beatsIntoBar, beatsPerBar,
+                           rhythm != nullptr ? *rhythm : heldRhythm, true, events);
 
     // Where counting would carry on from, should the host stop being followed.
-    position = samplesPerBar - (time - (double) numSamples);
+    ownBar = barIndex;
+    ownBeats = beatsIntoBar + (double) numSamples / samplesPerBeat;
+    while (ownBeats >= beatsPerStep)
+    {
+        ownBeats -= beatsPerStep;
+        ++ownBar;
+    }
+
     return count;
 }
 
-void ProgressionPlayer::press (const ProgressionStep& step, int time, Event* events, int& count)
+/** One block: the bar's key goes down at the start of each hit of the rhythm and
+    comes up at its end. The block starts `beatsIntoBar` into bar `bar`. */
+int ProgressionPlayer::run (const ProgressionStep* steps, int numSteps, int numSamples, double samplesPerBeat,
+                            long long bar, double beatsIntoBar, double beatsPerBar, const Rhythm& rhythm, bool synced, Event* events)
 {
-    // (At an absurd tempo a block could hold more bars than there is room for; the extra ones are skipped.)
-    if (count + 2 > maxEvents)
-        return;
+    constexpr double tiny = 1.0e-6;
+    int count = 0;
 
-    if (held >= 0)
-        events[count++] = { time, held, false, 0u };
+    // A host works its position out afresh for every block, so a block can start
+    // a hair short of a point this player has already acted on (more than a hair
+    // while the tempo is changing). Carry on from that point, not from before it.
+    if (haveEdge)
+    {
+        const double shortBy = (double) (edgeBar - bar) * beatsPerBar + (edgeBeat - beatsIntoBar);
 
-    events[count++] = { time, step.note, true, step.extensions };
-    held = step.note;
-    heldExtensions = step.extensions;
+        if (shortBy > 0.0 && shortBy < 0.05)
+        {
+            bar = edgeBar;
+            beatsIntoBar = edgeBeat;
+        }
+    }
+
+    if (beatsPerBar - beatsIntoBar < tiny)
+    {
+        ++bar;
+        beatsIntoBar = 0.0;
+    }
+
+    const auto stepOf = [numSteps] (long long b) { return (int) (((b % numSteps) + numSteps) % numSteps); };
+
+    // Hits that would start after the end of a short bar are left out.
+    int numHits = 0;
+    while (numHits < rhythm.numHits && (double) rhythm.hits[numHits].start * 0.25 < beatsPerBar - tiny)
+        ++numHits;
+
+    const auto release = [&] (int time)
+    {
+        if (held >= 0 && count < maxEvents)
+        {
+            events[count++] = { time, held, false, 0u };
+            held = -1;
+        }
+    };
+
+    const auto strike = [&] (const ProgressionStep& step, int time)
+    {
+        if (count < maxEvents)
+        {
+            events[count++] = { time, step.note, true, step.extensions };
+            held = step.note;
+            heldExtensions = step.extensions;
+        }
+    };
+
+    const auto mark = [&] (long long edgeInBar, double beat)
+    {
+        haveEdge = true;
+        edgeBar = beat >= beatsPerBar - tiny ? edgeInBar + 1 : edgeInBar;
+        edgeBeat = beat >= beatsPerBar - tiny ? 0.0 : beat;
+    };
+
+    // 1. What should be sounding as the block starts. This is where starting, a
+    //    jump or loop in the host, and a change of key, progression or rhythm show up.
+    int wanted = -1;
+    for (int h = 0; h < numHits; ++h)
+        if (beatsIntoBar >= (double) rhythm.hits[h].start * 0.25 - tiny && beatsIntoBar < hitEnd (rhythm.hits[h], beatsPerBar) - tiny)
+            wanted = h;
+
+    const auto& first = steps[stepOf (bar)];
+    const bool asWanted = active && soundingBar == bar && soundingHit == wanted && soundingRhythm == &rhythm && soundingSynced == synced
+                          && (held < 0 || (held == first.note && heldExtensions == first.extensions));
+
+    if (! asWanted)
+    {
+        release (0);
+        if (wanted >= 0)
+            strike (first, 0);
+    }
+
+    active = true;
+    soundingBar = bar;
+    soundingHit = held >= 0 ? wanted : -1;
+    soundingRhythm = &rhythm;
+    soundingSynced = synced;
+    currentStep = stepOf (bar);
+
+    // 2. The hits that start or end within the block, a bar at a time.
+    double barStart = -beatsIntoBar * samplesPerBeat;   // in samples from the start of the block
+
+    for (long long b = bar;; ++b)
+    {
+        const auto& step = steps[stepOf (b)];
+        const bool firstBar = b == bar;
+
+        for (int h = 0; h < numHits; ++h)
+        {
+            const double on = (double) rhythm.hits[h].start * 0.25;
+            const double off = hitEnd (rhythm.hits[h], beatsPerBar);
+
+            if (! firstBar || beatsIntoBar < on - tiny)
+            {
+                // To the nearest sample: a point that rounds up to the end of this
+                // block is left for the start of the next one.
+                const auto at = std::lround (barStart + on * samplesPerBeat);
+                if (at >= (long) numSamples || count + 2 > maxEvents)
+                    return count;
+
+                release ((int) std::max (0L, at));
+                strike (step, (int) std::max (0L, at));
+                soundingBar = b;
+                soundingHit = h;
+                currentStep = stepOf (b);
+                mark (b, on);
+            }
+
+            if (! firstBar || beatsIntoBar < off - tiny)
+            {
+                const auto at = std::lround (barStart + off * samplesPerBeat);
+                if (at >= (long) numSamples || count + 2 > maxEvents)
+                    return count;
+
+                if (soundingBar == b && soundingHit == h)
+                {
+                    release ((int) std::max (0L, at));
+                    soundingHit = -1;
+                }
+
+                mark (b, off);
+            }
+        }
+
+        // On to the next bar, if its bar line is inside the block.
+        barStart += beatsPerBar * samplesPerBeat;
+        if (std::lround (barStart) >= (long) numSamples)
+            return count;
+
+        soundingBar = b + 1;
+        soundingHit = held >= 0 ? soundingHit : -1;
+        currentStep = stepOf (b + 1);
+    }
 }
 
 //==============================================================================
@@ -416,13 +563,20 @@ const char* scaleName (Scale scale)
     return "";
 }
 
-std::string progressionClipName (const Progression& progression, int keyRoot, Scale scale)
+std::string progressionClipName (const Progression& progression, int keyRoot, Scale scale, const Rhythm* rhythm)
 {
-    return std::string (progression.name) + " in " + pitchClassName (mod12 (keyRoot)) + " " + scaleName (scale);
+    auto name = std::string (progression.name) + " in " + pitchClassName (mod12 (keyRoot)) + " " + scaleName (scale);
+
+    if (rhythm != nullptr && std::string (rhythm->id) != heldRhythm.id)
+        name += std::string (" (") + rhythm->name + ")";
+
+    return name;
 }
 
-std::vector<ClipNote> progressionClip (const Progression& progression, const ChordSpec& settings)
+std::vector<ClipNote> progressionClip (const Progression& progression, const ChordSpec& settings, const Rhythm* rhythm)
 {
+    const auto& pattern = rhythm != nullptr ? *rhythm : heldRhythm;
+    const double barLength = ProgressionPlayer::beatsPerStep;
     ProgressionStep steps[Progression::maxSteps];
     const int count = progressionSteps (progression, settings.keyRoot, settings.scale, steps);
     std::vector<ClipNote> notes;
@@ -435,8 +589,15 @@ std::vector<ClipNote> progressionClip (const Progression& progression, const Cho
         spec.extensions |= steps[i].extensions;
         const auto chord = buildChord (spec);
 
-        for (int n = 0; n < chord.numNotes; ++n)
-            notes.push_back ({ i * ProgressionPlayer::beatsPerStep, ProgressionPlayer::beatsPerStep, chord.notes[(size_t) n], 96 });
+        for (int h = 0; h < pattern.numHits; ++h)
+        {
+            const double start = (double) pattern.hits[h].start * 0.25;
+            const double length = hitEnd (pattern.hits[h], barLength) - start;
+
+            if (start < barLength && length > 0.0)
+                for (int n = 0; n < chord.numNotes; ++n)
+                    notes.push_back ({ i * barLength + start, length, chord.notes[(size_t) n], 96 });
+        }
     }
 
     return notes;
