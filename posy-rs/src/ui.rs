@@ -313,7 +313,7 @@ impl PosyApp {
             }
         }
         // Space held when the window lost the keyboard: its release will not arrive.
-        if self.space.let_go() {
+        if self.space.let_go(self.hold_down) {
             self.playing = false;
         }
     }
@@ -343,7 +343,7 @@ impl PosyApp {
                         self.send(Msg::Key(KeyEvent::Pad { index, down: false }));
                     }
                 }
-                if key == Key::Space && self.space.release(Instant::now()) {
+                if key == Key::Space && self.space.release(Instant::now(), self.hold_down) {
                     self.playing = false;
                 }
                 continue;
@@ -1033,7 +1033,7 @@ impl PosyApp {
             self.hold_down = down;
             if down && !self.playing {
                 self.toggle_playing();
-            } else if !down {
+            } else if !down && self.space.mouse_release_stops() {
                 self.playing = false;
             }
         }
@@ -1585,9 +1585,15 @@ impl SpaceKey {
     }
 
     /// Space came up. Returns whether that stops the progression: it does when this press
-    /// started it and was held, not tapped.
-    fn release(&mut self, now: Instant) -> bool {
-        self.started.take().is_some_and(|start| now.duration_since(start) >= SPACE_HOLD)
+    /// started it and was held, not tapped, unless the mouse has since taken hold of HOLD.
+    fn release(&mut self, now: Instant, mouse_holds: bool) -> bool {
+        self.started.take().is_some_and(|start| now.duration_since(start) >= SPACE_HOLD) && !mouse_holds
+    }
+
+    /// The mouse let go of HOLD. Returns whether that stops the progression: it does unless
+    /// Space, having started it, is still down. Then Space's own release decides.
+    fn mouse_release_stops(&self) -> bool {
+        self.started.is_none()
     }
 
     /// Whether Space is being held, having started the progression.
@@ -1595,9 +1601,10 @@ impl SpaceKey {
         self.started.is_some_and(|start| now.duration_since(start) >= SPACE_HOLD)
     }
 
-    /// Forgets a press whose release will not arrive. Returns whether that stops the progression.
-    fn let_go(&mut self) -> bool {
-        self.started.take().is_some()
+    /// Forgets a press whose release will not arrive. Returns whether that stops the progression:
+    /// not while the mouse holds HOLD.
+    fn let_go(&mut self, mouse_holds: bool) -> bool {
+        self.started.take().is_some() && !mouse_holds
     }
 }
 
@@ -1761,11 +1768,11 @@ mod tests {
         let start = Instant::now();
         assert!(space.press(false, start), "a press starts the progression");
         assert!(!space.holding(start + Duration::from_millis(100)));
-        assert!(!space.release(start + Duration::from_millis(100)), "a tap leaves it playing");
+        assert!(!space.release(start + Duration::from_millis(100), false), "a tap leaves it playing");
 
         let again = start + Duration::from_secs(2);
         assert!(!space.press(true, again), "a press while it plays stops it");
-        assert!(!space.release(again + Duration::from_secs(1)), "and letting go changes nothing, however long");
+        assert!(!space.release(again + Duration::from_secs(1), false), "and letting go changes nothing, however long");
     }
 
     #[test]
@@ -1774,18 +1781,51 @@ mod tests {
         let start = Instant::now();
         assert!(space.press(false, start));
         assert!(space.holding(start + SPACE_HOLD));
-        assert!(space.release(start + Duration::from_secs(3)), "letting go after a hold stops it");
+        assert!(space.release(start + Duration::from_secs(3), false), "letting go after a hold stops it");
         assert!(!space.holding(start + Duration::from_secs(4)));
-        assert!(!space.release(start + Duration::from_secs(4)), "a second release does nothing");
+        assert!(!space.release(start + Duration::from_secs(4), false), "a second release does nothing");
+    }
+
+    #[test]
+    fn space_and_the_mouse_can_hold_together() {
+        let start = Instant::now();
+        let later = start + Duration::from_secs(2);
+
+        // Space starts it, the mouse takes HOLD, Space comes up: the mouse still holds it.
+        let mut space = SpaceKey::default();
+        assert!(space.press(false, start));
+        assert!(!space.release(later, true), "Space coming up does not stop what the mouse holds");
+        assert!(space.mouse_release_stops(), "the mouse letting go then stops it");
+
+        // Space starts it, the mouse presses and lets go of HOLD, Space is still down.
+        let mut space = SpaceKey::default();
+        assert!(space.press(false, start));
+        assert!(!space.mouse_release_stops(), "the mouse letting go does not stop what Space holds");
+        assert!(space.release(later, false), "Space coming up then stops it");
+
+        // The same with a tap still down: its release leaves the loop running, as a tap does.
+        let mut space = SpaceKey::default();
+        assert!(space.press(false, start));
+        assert!(!space.mouse_release_stops());
+        assert!(!space.release(start + Duration::from_millis(100), false));
+
+        // With Space not involved, the mouse letting go stops it as before.
+        assert!(SpaceKey::default().mouse_release_stops());
+
+        // Losing the window while the mouse holds HOLD leaves it playing.
+        let mut space = SpaceKey::default();
+        space.press(false, start);
+        assert!(!space.let_go(true));
+        assert!(space.mouse_release_stops());
     }
 
     #[test]
     fn space_lost_with_the_window_stops_what_it_started() {
         let mut space = SpaceKey::default();
-        assert!(!space.let_go(), "nothing to stop when Space is not down");
+        assert!(!space.let_go(false), "nothing to stop when Space is not down");
         space.press(false, Instant::now());
-        assert!(space.let_go(), "a press that started it is stopped, tap or not");
+        assert!(space.let_go(false), "a press that started it is stopped, tap or not");
         space.press(true, Instant::now());
-        assert!(!space.let_go(), "a press that stopped it has nothing left to stop");
+        assert!(!space.let_go(false), "a press that stopped it has nothing left to stop");
     }
 }
