@@ -19,7 +19,7 @@ at startup ("Rescan MIDI" picks up a controller plugged in later).
 | 1 2 3 4 | Hold Maj, Min, Sus, Dim |
 | 5 6 7 8 | Hold 6, m7, M7, 9 |
 | Z / X | Octave down / up |
-| Space | Start or stop the progression |
+| Space | Tap to start or stop the progression; hold to play it only while held |
 
 You can also click the on-screen keyboard; lower on a key is louder.
 
@@ -37,11 +37,11 @@ The column on the right is about the key you are playing in.
   button to hear that chord.
 - **Progressions.** Pick one from the list to see it in the current key; its chords
   turn a brighter teal on the circle and get an outline among the chord buttons. The
-  play button loops it, one chord to a bar, at the tempo (Space starts and stops it); the bar being played is lit.
+  play button loops it, one chord to a bar, at the tempo (a tap of Space starts and stops it); the bar being played is lit.
   Hold one of its chords under the list to hear it on its own, with its seventh or
   ninth; that stops the progression if it is playing.
   The HOLD button beside the play button plays the progression from its first chord
-  for as long as it is held down, and stops when you let go.
+  for as long as it is held down, and stops when you let go. Holding Space does the same.
   Major and minor keys each have their own list. The chords go through the same chord
   engine as the keys, so the pads (m7, 9 ...), Strum and Arp all apply to them.
 - **Any size.** Drag an edge or corner of the window to make it larger or smaller, or maximise
