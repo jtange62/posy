@@ -3,7 +3,10 @@
 use crate::audio::{self, AudioOutput};
 use crate::chord::{chord_name, note_name, pitch_class_name, Quality, Scale, Spread, VoicingMode};
 use crate::engine::{ArpRate, Msg, Params};
-use crate::key::{chords_in_key, circle_place, circle_root, is_minor, midi_file, progression_index, triad_name, Ring, Steps, Triad, GENRES, PROGRESSIONS};
+use crate::key::{
+    chords_in_key, circle_place, circle_root, is_minor, midi_file, progression_index, rhythm_index, triad_name, Ring, Steps, Triad, GENRES, PROGRESSIONS, RHYTHMS,
+    RHYTHM_GROUPS,
+};
 use crate::midi::{self, MidiInputs};
 use crate::performer::{keyswitch_index, ArpPattern, Display, KeyEvent, PlayMode, KEYSWITCH_HIGH, KEYSWITCH_LOW};
 use crate::presets::{self, Preset, Session};
@@ -113,6 +116,9 @@ pub struct PosyApp {
     progression: Option<usize>,
     playing: bool,
     sent_progression: Option<Steps>,
+    /// The rhythm the progression is played in, as a place in the list.
+    rhythm: usize,
+    sent_rhythm: usize,
     /// The key held by pressing one of the chords-in-key buttons.
     chord_button_note: Option<u8>,
     /// What the MIDI handle was asked to do this frame.
@@ -159,6 +165,8 @@ impl PosyApp {
             progression: None,
             playing: false,
             sent_progression: None,
+            rhythm: 0,
+            sent_rhythm: 0,
             chord_button_note: None,
             midi_action: None,
             mouse_note: None,
@@ -176,6 +184,7 @@ impl PosyApp {
                 app.params = session.params;
                 app.tempo = session.tempo;
                 app.progression = session.progression.as_deref().and_then(progression_index);
+                app.rhythm = session.rhythm.as_deref().and_then(rhythm_index).unwrap_or(0);
                 app.current = session.preset.map(|name| Current { name, user: session.preset_is_user });
                 app.loaded = app.current_preset().map(|p| p.params).unwrap_or(session.params);
                 if app.current_preset().is_none() {
@@ -733,11 +742,12 @@ impl PosyApp {
     fn write_progression_midi(&self) -> Option<PathBuf> {
         let progression = &PROGRESSIONS[self.progression?];
         let spec = self.params.perform_settings().spec;
-        let name = progression.clip_name(spec.key_root, spec.scale);
+        let rhythm = &RHYTHMS[self.rhythm];
+        let name = progression.clip_name(spec.key_root, spec.scale, rhythm);
         let dir = crate::presets::midi_dir()?;
         std::fs::create_dir_all(&dir).ok()?;
         let path = dir.join(format!("{name}.mid"));
-        std::fs::write(&path, midi_file(&progression.clip(&spec), &name)).ok()?;
+        std::fs::write(&path, midi_file(&progression.clip(&spec, rhythm), &name)).ok()?;
         Some(path)
     }
 
@@ -779,6 +789,10 @@ impl PosyApp {
             (true, Some(index)) => Some(PROGRESSIONS[index].steps(self.params.key_root, self.params.scale)),
             _ => None,
         };
+        if self.rhythm != self.sent_rhythm {
+            self.send(Msg::Rhythm(self.rhythm));
+            self.sent_rhythm = self.rhythm;
+        }
         if wanted != self.sent_progression {
             self.send(Msg::Progression(wanted));
             self.sent_progression = wanted;
@@ -921,7 +935,7 @@ impl PosyApp {
         }
 
         // The progression list, by genre, with its MIDI handle and play button.
-        let top = inner.top() + 52.0;
+        let top = inner.top() + 50.0;
         let list = Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width() - 80.0, 28.0));
         let selected = self.progression.map_or("No progression".to_string(), |index| PROGRESSIONS[index].label(scale));
         let minor = is_minor(scale);
@@ -990,29 +1004,56 @@ impl PosyApp {
             self.toggle_playing();
         }
 
+        // The rhythm the progression is played in, by group, and its hits across one bar of sixteen steps.
+        let top = top + 34.0;
+        let list = Rect::from_min_size(pos2(inner.left(), top), vec2(118.0, 28.0));
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(list), |ui| {
+            egui::ComboBox::from_id_salt("rhythm").width(list.width()).height(430.0).truncate().selected_text(RHYTHMS[self.rhythm].name).show_ui(ui, |ui| {
+                for group in RHYTHM_GROUPS {
+                    ui.add_space(5.0);
+                    ui.label(egui::RichText::new(group.to_uppercase()).font(bold(10.5)).color(MUTED));
+                    for (index, rhythm) in RHYTHMS.iter().enumerate().filter(|(_, r)| r.group == group) {
+                        ui.selectable_value(&mut self.rhythm, index, rhythm.name);
+                    }
+                }
+            });
+        });
+        let lane = Rect::from_min_max(pos2(list.right() + 8.0, top + 7.0), pos2(inner.right(), top + 21.0));
+        painter.rect_filled(lane, Rounding::same(4.0), PAD);
+        for beat in 1..4 {
+            let x = lane.left() + lane.width() * beat as f32 / 4.0;
+            painter.rect_filled(Rect::from_min_max(pos2(x - 0.5, lane.top() + 3.0), pos2(x + 0.5, lane.bottom() - 3.0)), Rounding::ZERO, darker(MUTED, 0.5));
+        }
+        for &(start, length) in RHYTHMS[self.rhythm].hits {
+            let (from, to) = (start / 16.0, ((start + length) / 16.0).min(1.0));
+            let left = lane.left() + from * lane.width() + 1.0;
+            let width = ((to - from) * lane.width() - 2.0).max(3.0);
+            painter.rect_filled(Rect::from_min_size(pos2(left, lane.top() + 2.0), vec2(width, lane.height() - 4.0)), Rounding::same(3.0), TEAL);
+        }
+
         // The chords of the progression in this key; the one sounding is lit.
-        let top = top + 36.0;
+        let top = top + 34.0;
+        let room = inner.bottom() - top;
         let Some(progression) = self.progression.map(|index| &PROGRESSIONS[index]) else {
             let hint = "Pick a progression to hear it in this key,\none chord to a bar. Space starts and stops it.";
-            painter.text(pos2(inner.center().x, top + 30.0), Align2::CENTER_CENTER, hint, regular(12.0), MUTED);
+            painter.text(pos2(inner.center().x, top + room * 0.5), Align2::CENTER_CENTER, hint, regular(12.0), MUTED);
             return;
         };
 
         let chords = progression.chords(key_root, scale);
         let per_row = if chords.len() <= 6 { chords.len() } else { chords.len().div_ceil(2) };
         let width = (inner.width() - (per_row - 1) as f32 * gap) / per_row as f32;
+        // One row of full-height chips, or two shorter rows for the long progressions.
+        let two_rows = chords.len() > per_row;
+        let height = if two_rows { 18.0 } else { 30.0 };
+        let top = if two_rows { top } else { top + (room - height) * 0.5 };
         for (index, chord) in chords.iter().enumerate() {
             let (row, column) = ((index / per_row) as f32, (index % per_row) as f32);
-            let cell = Rect::from_min_size(pos2(inner.left() + column * (width + gap), top + row * 34.0), vec2(width, 30.0));
+            let cell = Rect::from_min_size(pos2(inner.left() + column * (width + gap), top + row * (height + 4.0)), vec2(width, height));
             let current = self.playing && display.progression_step == Some(index);
-            painter.rect_filled(cell, Rounding::same(7.0), if current { GOLD } else { mix(PAD, TEAL, 0.38) });
-            painter.text(cell.center(), Align2::CENTER_CENTER, chord.name(), bold(12.5), if current { BACKGROUND } else { TEXT });
-        }
-
-        if chords.len() <= per_row {
-            // Room under a single row to say what the MIDI handle is for.
-            let hint = "Drag MIDI onto a track to keep these chords";
-            painter.text(pos2(inner.center().x, top + 50.0), Align2::CENTER_CENTER, hint, regular(11.5), MUTED);
+            painter.rect_filled(cell, Rounding::same(if two_rows { 5.0 } else { 7.0 }), if current { GOLD } else { mix(PAD, TEAL, 0.38) });
+            let size = if two_rows { 11.5 } else { 12.5 };
+            painter.text(cell.center(), Align2::CENTER_CENTER, chord.name(), bold(size), if current { BACKGROUND } else { TEXT });
         }
     }
 
@@ -1128,6 +1169,7 @@ impl PosyApp {
             self.params.key_root = 9;
             self.params.scale = crate::chord::Scale::Minor;
             self.progression = progression_index("house-deep");
+            self.rhythm = rhythm_index("piano").unwrap_or(0);
             self.toggle_playing();
             if self.screenshot_dialog {
                 self.params.reverb = 0.6;
@@ -1229,6 +1271,7 @@ impl eframe::App for PosyApp {
             preset_is_user: self.current.as_ref().is_some_and(|c| c.user),
             tempo: self.tempo,
             progression: self.progression.map(|index| PROGRESSIONS[index].id.to_string()),
+            rhythm: Some(RHYTHMS[self.rhythm].id.to_string()),
         };
         if let Err(error) = presets::save_session(&session) {
             eprintln!("Could not save the session: {error}");

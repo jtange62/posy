@@ -108,7 +108,36 @@ std::vector<KeyChord> progressionChords (const Progression&, int keyRoot, Scale)
 /** "Pop   I – V – vi – IV" (UTF-8); long progressions show their name alone. */
 std::string progressionLabel (const Progression&, Scale);
 
-/** Plays a progression by pressing one key per bar, in time with the tempo. */
+//==============================================================================
+/** One hit of a chord rhythm, in sixteenths of a 4/4 bar. */
+struct RhythmHit
+{
+    float start = 0.0f;
+    float length = 16.0f;        // a hit that reaches sixteen lasts to the end of the bar, whatever its length
+};
+
+/** When in the bar a progression strikes its chord, and for how long. */
+struct Rhythm
+{
+    static constexpr int maxHits = 8;
+
+    const char* id;              // stable name used when saving
+    const char* name;
+    const char* group;           // one of rhythmGroups()
+    int numHits;
+    RhythmHit hits[maxHits];     // in order, not overlapping
+};
+
+/** The built-in rhythms. The first is "Held": the chord lasts the whole bar. */
+const std::vector<Rhythm>& rhythms();
+
+/** The groups the rhythms are listed in, in order. */
+const std::vector<const char*>& rhythmGroups();
+
+/** The place of a rhythm in the list, or -1. */
+int rhythmIndex (const std::string& id);
+
+/** Plays a progression by pressing the bar's key on each hit of a rhythm, in time with the tempo. */
 class ProgressionPlayer
 {
 public:
@@ -123,9 +152,11 @@ public:
     static constexpr double beatsPerStep = 4.0;
     static constexpr int maxEvents = 64;
 
-    /** Works out this block's key presses. `numSteps` is 0 when stopped.
+    /** Works out this block's key presses, counting bars for itself. `numSteps`
+        is 0 when stopped. With no rhythm the chord is held for the whole bar.
         Returns how many events were written to `events` (room for maxEvents). */
-    int process (const ProgressionStep* steps, int numSteps, int numSamples, double sampleRate, double bpm, Event* events);
+    int process (const ProgressionStep* steps, int numSteps, int numSamples, double sampleRate, double bpm,
+                 Event* events, const Rhythm* rhythm = nullptr);
 
     /** The same, but following a host's timeline rather than counting for itself.
         At the start of the block the host is `beatsIntoBar` quarter notes into
@@ -133,21 +164,36 @@ public:
         step n of the progression, so the chords change on the host's bar lines
         and follow its loops and jumps. */
     int processSynced (const ProgressionStep* steps, int numSteps, int numSamples, double sampleRate, double bpm,
-                       long long barIndex, double beatsIntoBar, double beatsPerBar, Event* events);
+                       long long barIndex, double beatsIntoBar, double beatsPerBar,
+                       Event* events, const Rhythm* rhythm = nullptr);
 
     /** The step being played, or -1. */
-    int step() const { return held >= 0 ? currentStep : -1; }
+    int step() const { return active ? currentStep : -1; }
 
 private:
-    void press (const ProgressionStep&, int time, Event* events, int& count);
+    int stop (Event* events);
+    int run (const ProgressionStep* steps, int numSteps, int numSamples, double samplesPerBeat,
+             long long bar, double beatsIntoBar, double beatsPerBar, const Rhythm&, bool synced, Event* events);
 
-    int held = -1;
+    bool active = false;
+    int held = -1;               // the key that is down, or -1 between hits
     unsigned heldExtensions = 0;
     int currentStep = 0;
-    double position = 0.0;       // samples into the current step
 
-    static constexpr long long noBar = std::numeric_limits<long long>::min();
-    long long syncedBar = noBar; // the host bar being played, when following a host
+    // What is sounding: which hit of which bar, in which rhythm, counted by whom.
+    long long soundingBar = 0;
+    int soundingHit = -1;
+    const Rhythm* soundingRhythm = nullptr;
+    bool soundingSynced = false;
+
+    // The last point a key went down or up, to tell a block that starts a hair short of it.
+    bool haveEdge = false;
+    long long edgeBar = 0;
+    double edgeBeat = 0.0;
+
+    // This player's own count, when it is not following a host.
+    long long ownBar = 0;
+    double ownBeats = 0.0;
 };
 
 //==============================================================================
@@ -163,12 +209,13 @@ struct ClipNote
 /** major, minor, dorian ... */
 const char* scaleName (Scale);
 
-/** "Pop in G major" */
-std::string progressionClipName (const Progression&, int keyRoot, Scale);
+/** "Pop in G major", or with a rhythm other than the held one "Pop in G major (Offbeats)". */
+std::string progressionClipName (const Progression&, int keyRoot, Scale, const Rhythm* = nullptr);
 
-/** A progression as block chords, one bar each, voiced the way the chord engine
-    would voice them with these settings (the key comes from the settings too). */
-std::vector<ClipNote> progressionClip (const Progression&, const ChordSpec& settings);
+/** A progression as chords, one bar each, voiced the way the chord engine would
+    voice them with these settings (the key comes from the settings too) and
+    struck in the given rhythm. With no rhythm each chord is held for its bar. */
+std::vector<ClipNote> progressionClip (const Progression&, const ChordSpec& settings, const Rhythm* = nullptr);
 
 /** A standard MIDI file (one track, 480 ticks to the beat) holding the notes. */
 std::vector<uint8_t> midiFileBytes (const std::vector<ClipNote>&, const std::string& trackName);

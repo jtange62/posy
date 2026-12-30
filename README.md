@@ -53,10 +53,15 @@ The column on the right is about the key you are playing in.
   from the key, so they sound right without holding a pad. Trap is listed for minor
   keys only; for its half-step sound pick the Phrygian scale in the header.
 - **Drag out as MIDI.** Drag the MIDI handle next to the play button onto a track in
-  your DAW to drop the progression there as a clip: block chords, one bar each, in the
+  your DAW to drop the progression there as a clip: one bar a chord, struck in the chosen rhythm, in the
   current key and voiced the way you hear them (voicing, spread, bass note and any pads
   that are on). Clicking the handle shows the file instead. The files are kept in
-  `Documents/Posy/MIDI`, named after the progression and key.
+  `Documents/Posy/MIDI`, named after the progression, key and rhythm.
+- **Rhythms.** The list under the progressions sets when in the bar the chords are
+  struck: held for the whole bar, halves, quarters, eighths, or patterns for house
+  (offbeats, piano, bounce), hip hop (boom bap, push) and trap (dotted, sparse). The
+  strip beside it shows the hits across one bar. The rhythm is used when the
+  progression plays and in the MIDI you drag out, and in the plugin it stays on the DAW's sixteenths.
 - **Keyboard dots.** With Key lock on, a dot marks each key that belongs to the key,
   coral for the home note.
 

@@ -19,6 +19,7 @@ PosyProcessor::PosyProcessor()
     synth.addSound (new posy::PosySound());
     setLoadedPreset ("Init", false);
     posy::progressions();  // built here so the audio thread never has to
+    posy::rhythms();
 }
 
 //==============================================================================
@@ -32,6 +33,15 @@ void PosyProcessor::setProgression (int index)
 
     if (index < 0)
         progressionPlaying.store (false);
+}
+
+void PosyProcessor::setRhythm (int index)
+{
+    const auto& all = posy::rhythms();
+    index = index >= 0 && index < (int) all.size() ? index : 0;
+
+    chosenRhythm.store (index);
+    apvts.state.setProperty ("rhythm", juce::String (all[(size_t) index].id), nullptr);
 }
 
 void PosyProcessor::setProgressionPlaying (bool shouldPlay)
@@ -178,8 +188,9 @@ juce::File PosyProcessor::writeProgressionMidi (const juce::File& folder) const
         return {};
 
     const auto spec = readPerformSettings().spec;
-    const auto name = posy::progressionClipName (all[(size_t) chosen], spec.keyRoot, spec.scale);
-    const auto bytes = posy::midiFileBytes (posy::progressionClip (all[(size_t) chosen], spec), name);
+    const auto& pattern = posy::rhythms()[(size_t) juce::jlimit (0, (int) posy::rhythms().size() - 1, rhythm())];
+    const auto name = posy::progressionClipName (all[(size_t) chosen], spec.keyRoot, spec.scale, &pattern);
+    const auto bytes = posy::midiFileBytes (posy::progressionClip (all[(size_t) chosen], spec, &pattern), name);
 
     // The DAW names the clip after the file.
     const auto file = folder.getChildFile (juce::File::createLegalFileName (juce::String (name) + ".mid"));
@@ -376,6 +387,9 @@ void PosyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
 
         posy::ProgressionPlayer::Event events[posy::ProgressionPlayer::maxEvents];
         int numEvents = 0;
+        const bool wasPlaying = progressionPlayer.step() >= 0;
+        const auto& allRhythms = posy::rhythms();
+        const auto* pattern = &allRhythms[(size_t) juce::jlimit (0, (int) allRhythms.size() - 1, chosenRhythm.load (std::memory_order_relaxed))];
 
         if (follow)
         {
@@ -383,11 +397,11 @@ void PosyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
             const bool useBarStart = haveHostBarStart && hostBeats - hostBarStart > -1.0e-9 && hostBeats - hostBarStart < beatsPerBar + 1.0e-6;
             const auto bar = useBarStart ? std::llround (hostBarStart / beatsPerBar) : (long long) std::floor (hostBeats / beatsPerBar);
             const double intoBar = useBarStart ? hostBeats - hostBarStart : hostBeats - (double) bar * beatsPerBar;
-            numEvents = progressionPlayer.processSynced (steps, numSteps, numSamples, getSampleRate(), bpm, bar, intoBar, beatsPerBar, events);
+            numEvents = progressionPlayer.processSynced (steps, numSteps, numSamples, getSampleRate(), bpm, bar, intoBar, beatsPerBar, events, pattern);
         }
         else
         {
-            numEvents = progressionPlayer.process (steps, numSteps, numSamples, getSampleRate(), bpm, events);
+            numEvents = progressionPlayer.process (steps, numSteps, numSamples, getSampleRate(), bpm, events, pattern);
         }
 
         for (int i = 0; i < numEvents; ++i)
@@ -406,7 +420,8 @@ void PosyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
         }
 
         // Once it stops, keys played by hand are plain again.
-        if (numSteps == 0 && numEvents > 0)
+        // (A rhythm can be between hits when it stops, with no key to let go.)
+        if (wasPlaying && progressionPlayer.step() < 0)
             extensionChanges[numExtensionChanges++] = { 0, 0u };
 
         playingStep.store (progressionPlayer.step(), std::memory_order_relaxed);
@@ -481,6 +496,7 @@ void PosyProcessor::setStateInformation (const void* data, int sizeInBytes)
         {
             apvts.replaceState (juce::ValueTree::fromXml (*xml));
             setProgression (posy::progressionIndex (apvts.state.getProperty ("progression").toString().toStdString()));
+            setRhythm (posy::rhythmIndex (apvts.state.getProperty ("rhythm").toString().toStdString()));
         }
 }
 

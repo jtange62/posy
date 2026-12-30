@@ -300,14 +300,20 @@ impl Progression {
         steps
     }
 
-    /// "Pop in G major"
-    pub fn clip_name(&self, key_root: i32, scale: Scale) -> String {
-        format!("{} in {} {}", self.name, pitch_class_name(key_root), scale.label().to_lowercase())
+    /// "Pop in G major", or in a rhythm other than the held one "Pop in G major (Offbeats)".
+    pub fn clip_name(&self, key_root: i32, scale: Scale, rhythm: &Rhythm) -> String {
+        let name = format!("{} in {} {}", self.name, pitch_class_name(key_root), scale.label().to_lowercase());
+        if rhythm.id == RHYTHMS[0].id {
+            name
+        } else {
+            format!("{name} ({})", rhythm.name)
+        }
     }
 
-    /// The progression as block chords, one bar each, voiced the way the chord
-    /// engine would voice them with these settings (the key comes from them too).
-    pub fn clip(&self, settings: &ChordSpec) -> Vec<ClipNote> {
+    /// The progression as chords, one bar each, voiced the way the chord engine
+    /// would voice them with these settings (the key comes from them too) and
+    /// struck in the given rhythm.
+    pub fn clip(&self, settings: &ChordSpec, rhythm: &Rhythm) -> Vec<ClipNote> {
         let steps = self.steps(settings.key_root, settings.scale);
         let mut notes = Vec::new();
         for index in 0..steps.len() {
@@ -319,13 +325,17 @@ impl Progression {
                 extensions: settings.extensions | extensions,
                 ..*settings
             };
-            for &note in build_chord(&spec).notes() {
-                notes.push(ClipNote {
-                    start: index as f64 * Player::BEATS_PER_STEP,
-                    length: Player::BEATS_PER_STEP,
-                    note: note.clamp(0, 127) as u8,
-                    velocity: Player::VELOCITY,
-                });
+            let chord = build_chord(&spec);
+            for hit in 0..rhythm.hits.len() {
+                let (start, end) = rhythm.hit(hit, Player::BEATS_PER_STEP);
+                for &note in chord.notes() {
+                    notes.push(ClipNote {
+                        start: index as f64 * Player::BEATS_PER_STEP + start,
+                        length: end - start,
+                        note: note.clamp(0, 127) as u8,
+                        velocity: Player::VELOCITY,
+                    });
+                }
             }
         }
         notes
@@ -423,14 +433,72 @@ impl Steps {
     }
 }
 
-/// Plays a progression by pressing one key per bar, in time with the tempo.
+/// When in the bar a progression strikes its chord, and for how long.
+#[derive(Debug, PartialEq)]
+pub struct Rhythm {
+    /// Stable name used when saving.
+    pub id: &'static str,
+    pub name: &'static str,
+    /// One of `RHYTHM_GROUPS`.
+    pub group: &'static str,
+    /// Each hit's start and length in sixteenths of a 4/4 bar, in order and not
+    /// overlapping. A hit that reaches sixteen lasts to the end of the bar.
+    pub hits: &'static [(f32, f32)],
+}
+
+impl Rhythm {
+    /// When a hit starts and ends, in beats from the start of its bar.
+    pub fn hit(&self, index: usize, beats_per_bar: f64) -> (f64, f64) {
+        let (start, length) = self.hits[index];
+        let end = f64::from(start) + f64::from(length);
+        let end = if end >= 16.0 - 1.0e-6 { beats_per_bar } else { (end * 0.25).min(beats_per_bar) };
+        (f64::from(start) * 0.25, end)
+    }
+}
+
+/// The groups the rhythms are listed in, in order.
+pub const RHYTHM_GROUPS: [&str; 4] = ["Simple", "House", "Hip hop", "Trap"];
+
+/// The built-in rhythms. The first is "Held": the chord lasts the whole bar.
+/// Keep in step with rhythms() in Source/KeyTools.cpp.
+pub const RHYTHMS: [Rhythm; 11] = [
+    Rhythm { id: "held", name: "Held", group: "Simple", hits: &[(0.0, 16.0)] },
+    Rhythm { id: "halves", name: "Halves", group: "Simple", hits: &[(0.0, 8.0), (8.0, 8.0)] },
+    Rhythm { id: "quarters", name: "Quarters", group: "Simple", hits: &[(0.0, 3.0), (4.0, 3.0), (8.0, 3.0), (12.0, 3.0)] },
+    Rhythm {
+        id: "eighths",
+        name: "Eighths",
+        group: "Simple",
+        hits: &[(0.0, 1.5), (2.0, 1.5), (4.0, 1.5), (6.0, 1.5), (8.0, 1.5), (10.0, 1.5), (12.0, 1.5), (14.0, 1.5)],
+    },
+    Rhythm { id: "offbeats", name: "Offbeats", group: "House", hits: &[(2.0, 1.5), (6.0, 1.5), (10.0, 1.5), (14.0, 1.5)] },
+    Rhythm { id: "piano", name: "Piano", group: "House", hits: &[(0.0, 2.5), (3.0, 2.5), (6.0, 2.0), (8.0, 2.5), (11.0, 2.5), (14.0, 2.0)] },
+    Rhythm { id: "bounce", name: "Bounce", group: "House", hits: &[(0.0, 2.0), (3.0, 2.0), (8.0, 2.0), (11.0, 2.0), (14.0, 2.0)] },
+    Rhythm { id: "boombap", name: "Boom bap", group: "Hip hop", hits: &[(0.0, 6.0), (7.0, 1.0), (10.0, 6.0)] },
+    Rhythm { id: "push", name: "Push", group: "Hip hop", hits: &[(0.0, 6.0), (6.0, 10.0)] },
+    Rhythm { id: "dotted", name: "Dotted", group: "Trap", hits: &[(0.0, 3.0), (3.0, 3.0), (6.0, 10.0)] },
+    Rhythm { id: "sparse", name: "Sparse", group: "Trap", hits: &[(0.0, 6.0), (11.0, 1.0), (14.0, 2.0)] },
+];
+
+/// The place of a rhythm in the list.
+pub fn rhythm_index(id: &str) -> Option<usize> {
+    RHYTHMS.iter().position(|rhythm| rhythm.id == id)
+}
+
+/// Plays a progression by pressing the bar's key on each hit of a rhythm, in time with the tempo.
 #[derive(Default)]
 pub struct Player {
-    /// The key being held, and what its bar adds to the chord.
+    active: bool,
+    /// The key that is down, and what its bar adds to the chord. `None` between hits.
     held: Option<(u8, u32)>,
     step: usize,
-    /// Samples into the current step.
-    position: f64,
+    /// Which bar this is, and how many beats into it.
+    bar: u64,
+    beats: f64,
+    /// What is sounding: which hit of which bar, in which rhythm.
+    sounding_bar: u64,
+    sounding_hit: Option<usize>,
+    sounding_rhythm: Option<&'static str>,
 }
 
 impl Player {
@@ -439,56 +507,121 @@ impl Player {
 
     /// The step being played, if one is.
     pub fn step(&self) -> Option<usize> {
-        self.held.map(|_| self.step)
+        self.active.then_some(self.step)
     }
 
     /// Adds this block's key presses to `out`. `steps` is `None` when stopped.
-    pub fn process(&mut self, steps: Option<&Steps>, out: &mut Vec<Timed<KeyEvent>>, num_samples: usize, sample_rate: f64, bpm: f64) {
+    pub fn process(&mut self, steps: Option<&Steps>, rhythm: &Rhythm, out: &mut Vec<Timed<KeyEvent>>, num_samples: usize, sample_rate: f64, bpm: f64) {
         let steps = match steps {
             Some(steps) if steps.len() > 0 => steps,
             _ => {
-                if let Some((note, _)) = self.held.take() {
-                    out.push(Timed { time: 0, event: KeyEvent::Up { note } });
+                self.release(0, out);
+                if self.active {
                     // Keys played by hand are plain again.
                     out.push(Timed { time: 0, event: KeyEvent::Colour { extensions: 0 } });
                 }
-                self.step = 0;
-                self.position = 0.0;
+                *self = Self::default();
                 return;
             }
         };
 
-        let step_length = (Self::BEATS_PER_STEP * 60.0 / bpm.max(1.0) * sample_rate).max(1.0);
-
-        // Starting, or the key or progression changed under the step being played.
-        if self.held.is_none() {
-            self.step = 0;
-            self.position = 0.0;
+        const TINY: f64 = 1.0e-6;
+        let bar_length = Self::BEATS_PER_STEP;
+        let samples_per_beat = (60.0 / bpm.max(1.0) * sample_rate).max(1.0e-3);
+        if !self.active {
+            self.bar = 0;
+            self.beats = 0.0;
         }
-        self.step %= steps.len();
-        if self.held != Some(steps.get(self.step)) {
-            self.press(steps.get(self.step), 0, out);
+        if bar_length - self.beats < TINY {
+            self.bar += 1;
+            self.beats = 0.0;
         }
+        let (bar, into_bar) = (self.bar, self.beats);
+        let step_of = |bar: u64| (bar % steps.len() as u64) as usize;
 
-        let mut time = 0.0;
-        loop {
-            let to_next = step_length - self.position;
-            if time + to_next >= num_samples as f64 {
-                self.position += num_samples as f64 - time;
+        // 1. What should be sounding as the block starts. This is where starting
+        //    and a change of key, progression or rhythm show up.
+        let wanted = (0..rhythm.hits.len()).rev().find(|&hit| {
+            let (on, off) = rhythm.hit(hit, bar_length);
+            into_bar >= on - TINY && into_bar < off - TINY
+        });
+        let first = steps.get(step_of(bar));
+        let as_wanted = self.active
+            && self.sounding_bar == bar
+            && self.sounding_hit == wanted
+            && self.sounding_rhythm == Some(rhythm.id)
+            && self.held.is_none_or(|held| held == first);
+        if !as_wanted {
+            self.release(0, out);
+            if wanted.is_some() {
+                self.strike(first, 0, out);
+            }
+        }
+        self.active = true;
+        self.sounding_bar = bar;
+        self.sounding_hit = if self.held.is_some() { wanted } else { None };
+        self.sounding_rhythm = Some(rhythm.id);
+        self.step = step_of(bar);
+
+        // 2. The hits that start or end within the block, a bar at a time.
+        let mut bar_start = -into_bar * samples_per_beat; // in samples from the start of the block
+        let mut b = bar;
+        'bars: loop {
+            let step = steps.get(step_of(b));
+            let first_bar = b == bar;
+            for hit in 0..rhythm.hits.len() {
+                let (on, off) = rhythm.hit(hit, bar_length);
+                if !first_bar || into_bar < on - TINY {
+                    // To the nearest sample: a point that rounds up to the end of
+                    // this block is left for the start of the next one.
+                    let at = (bar_start + on * samples_per_beat).round();
+                    if at >= num_samples as f64 {
+                        break 'bars;
+                    }
+                    let at = at.max(0.0) as usize;
+                    self.release(at, out);
+                    self.strike(step, at, out);
+                    self.sounding_bar = b;
+                    self.sounding_hit = Some(hit);
+                    self.step = step_of(b);
+                }
+                if !first_bar || into_bar < off - TINY {
+                    let at = (bar_start + off * samples_per_beat).round();
+                    if at >= num_samples as f64 {
+                        break 'bars;
+                    }
+                    if self.sounding_bar == b && self.sounding_hit == Some(hit) {
+                        self.release(at.max(0.0) as usize, out);
+                        self.sounding_hit = None;
+                    }
+                }
+            }
+
+            // On to the next bar, if its bar line is inside the block.
+            bar_start += bar_length * samples_per_beat;
+            if bar_start.round() >= num_samples as f64 {
                 break;
             }
-            time += to_next;
-            self.position = 0.0;
-            self.step = (self.step + 1) % steps.len();
-            // Every bar is struck afresh, also when the chord repeats.
-            self.press(steps.get(self.step), time as usize, out);
+            b += 1;
+            self.sounding_bar = b;
+            self.step = step_of(b);
+        }
+
+        self.beats += num_samples as f64 / samples_per_beat;
+        while self.beats >= bar_length {
+            self.beats -= bar_length;
+            self.bar += 1;
         }
     }
 
-    fn press(&mut self, step: (u8, u32), time: usize, out: &mut Vec<Timed<KeyEvent>>) {
-        if let Some((previous, _)) = self.held.replace(step) {
-            out.push(Timed { time, event: KeyEvent::Up { note: previous } });
+    fn release(&mut self, time: usize, out: &mut Vec<Timed<KeyEvent>>) {
+        if let Some((note, _)) = self.held.take() {
+            out.push(Timed { time, event: KeyEvent::Up { note } });
         }
+    }
+
+    fn strike(&mut self, step: (u8, u32), time: usize, out: &mut Vec<Timed<KeyEvent>>) {
+        self.held = Some(step);
         out.push(Timed { time, event: KeyEvent::Colour { extensions: step.1 } });
         out.push(Timed { time, event: KeyEvent::Down { note: step.0, velocity: Self::VELOCITY } });
     }
@@ -607,7 +740,7 @@ mod tests {
         let mut out = Vec::new();
         for index in 0..(9 * bar / block) {
             out.clear();
-            player.process(Some(&steps), &mut out, block, sample_rate, bpm);
+            player.process(Some(&steps), &RHYTHMS[0], &mut out, block, sample_rate, bpm);
             assert!(out.windows(2).all(|pair| pair[0].time <= pair[1].time));
             log.extend(out.iter().map(|t| (index * block + t.time, t.event)));
         }
@@ -631,23 +764,23 @@ mod tests {
         // (Half a bar further on, the player is in the second bar, on G.)
         for _ in 0..100 {
             out.clear();
-            player.process(Some(&steps), &mut out, block, sample_rate, bpm);
+            player.process(Some(&steps), &RHYTHMS[0], &mut out, block, sample_rate, bpm);
         }
         assert_eq!(player.step(), Some(1));
         let in_g = PROGRESSIONS[0].steps(7, Scale::Major);
         out.clear();
-        player.process(Some(&in_g), &mut out, block, sample_rate, bpm);
+        player.process(Some(&in_g), &RHYTHMS[0], &mut out, block, sample_rate, bpm);
         assert_eq!(out.len(), 3);
         assert!(matches!(out[0].event, KeyEvent::Up { note: 67 }) && matches!(out[2].event, KeyEvent::Down { note: 62, .. }));
         assert_eq!(player.step(), Some(1));
 
         // Stopping lets go.
         out.clear();
-        player.process(None, &mut out, block, sample_rate, bpm);
+        player.process(None, &RHYTHMS[0], &mut out, block, sample_rate, bpm);
         assert!(matches!(out[..], [Timed { time: 0, event: KeyEvent::Up { note: 62 } }, Timed { time: 0, event: KeyEvent::Colour { extensions: 0 } }]));
         assert_eq!(player.step(), None);
         out.clear();
-        player.process(None, &mut out, block, sample_rate, bpm);
+        player.process(None, &RHYTHMS[0], &mut out, block, sample_rate, bpm);
         assert!(out.is_empty());
     }
 
@@ -657,7 +790,7 @@ mod tests {
         let mut player = Player::default();
         let mut out = Vec::new();
         // One block that spans two and a half bars at a very fast tempo.
-        player.process(Some(&blues), &mut out, 1000, 1000.0, 600.0);
+        player.process(Some(&blues), &RHYTHMS[0], &mut out, 1000, 1000.0, 600.0);
         let events: Vec<(usize, bool)> = out
             .iter()
             .filter(|t| !matches!(t.event, KeyEvent::Colour { .. }))
@@ -665,6 +798,103 @@ mod tests {
             .collect();
         assert_eq!(events, [(0, true), (400, false), (400, true), (800, false), (800, true)]);
     }
+
+    fn rhythm(id: &str) -> &'static Rhythm {
+        &RHYTHMS[rhythm_index(id).unwrap()]
+    }
+
+    /// Every edge of a rhythm over some bars of "Pop" in C at 120 bpm and 48 kHz,
+    /// as "time:note" for a key going down and "time:u" for one coming up.
+    fn play(rhythm: &Rhythm, bars: usize, block: usize) -> String {
+        let steps = PROGRESSIONS[0].steps(0, Scale::Major);
+        let mut player = Player::default();
+        let mut out = Vec::new();
+        let mut log = String::new();
+        for sample in (0..bars * 96_000).step_by(block) {
+            out.clear();
+            player.process(Some(&steps), rhythm, &mut out, block, 48_000.0, 120.0);
+            for timed in &out {
+                match timed.event {
+                    KeyEvent::Down { note, .. } => log += &format!("{}:{} ", sample + timed.time, note),
+                    KeyEvent::Up { .. } => log += &format!("{}:u ", sample + timed.time),
+                    _ => {}
+                }
+            }
+        }
+        log
+    }
+
+    #[test]
+    fn rhythms_are_well_formed() {
+        assert_eq!(RHYTHMS.len(), 11);
+        assert_eq!((RHYTHMS[0].id, rhythm_index("held"), rhythm_index("nothing")), ("held", Some(0), None));
+        let ids: std::collections::HashSet<_> = RHYTHMS.iter().map(|r| r.id).collect();
+        assert_eq!(ids.len(), RHYTHMS.len());
+        for r in &RHYTHMS {
+            assert!(RHYTHM_GROUPS.contains(&r.group), "{}", r.id);
+            assert!(!r.hits.is_empty() && r.hits.len() <= 8, "{}", r.id);
+            assert!(r.hits.iter().all(|&(start, length)| start >= 0.0 && length > 0.0 && start + length <= 16.0), "{}", r.id);
+            assert!(r.hits.windows(2).all(|pair| pair[1].0 >= pair[0].0 + pair[0].1), "{}", r.id);
+        }
+    }
+
+    #[test]
+    fn rhythms_strike_within_the_bar() {
+        // The same strings as the plugin's tests.
+        let offbeats = "12000:60 21000:u 36000:60 45000:u 60000:60 69000:u 84000:60 93000:u \
+                        108000:67 117000:u 132000:67 141000:u 156000:67 165000:u 180000:67 189000:u ";
+        assert_eq!(play(rhythm("offbeats"), 2, 480), offbeats);
+        assert_eq!(play(rhythm("offbeats"), 2, 512), offbeats);
+        assert!(play(rhythm("offbeats"), 2, 7919).starts_with(offbeats));
+        assert_eq!(play(rhythm("halves"), 1, 480), "0:60 48000:u 48000:60 ");
+        assert_eq!(play(rhythm("dotted"), 1, 480), "0:60 18000:u 18000:60 36000:u 36000:60 ");
+        assert_eq!(play(rhythm("held"), 2, 480), "0:60 96000:u 96000:67 ");
+    }
+
+    #[test]
+    fn rhythm_changes_and_stops_between_hits() {
+        let steps = PROGRESSIONS[0].steps(0, Scale::Major);
+        let mut player = Player::default();
+        let mut out = Vec::new();
+
+        // Offbeats is silent on the beat, with the bar already known.
+        player.process(Some(&steps), rhythm("offbeats"), &mut out, 480, 48_000.0, 120.0);
+        assert!(out.is_empty());
+        assert_eq!(player.step(), Some(0));
+
+        // A change of rhythm strikes the chord where the new rhythm has a hit.
+        player.process(Some(&steps), rhythm("halves"), &mut out, 480, 48_000.0, 120.0);
+        assert!(matches!(out[..], [Timed { time: 0, event: KeyEvent::Colour { .. } }, Timed { time: 0, event: KeyEvent::Down { note: 60, .. } }]));
+
+        // Back between hits, the key comes up; stopping there still makes hand-played keys plain.
+        out.clear();
+        player.process(Some(&steps), rhythm("offbeats"), &mut out, 480, 48_000.0, 120.0);
+        assert!(matches!(out[..], [Timed { time: 0, event: KeyEvent::Up { note: 60 } }]));
+        out.clear();
+        player.process(None, rhythm("offbeats"), &mut out, 480, 48_000.0, 120.0);
+        assert!(matches!(out[..], [Timed { time: 0, event: KeyEvent::Colour { extensions: 0 } }]));
+        assert_eq!(player.step(), None);
+    }
+
+    #[test]
+    fn clips_follow_the_rhythm() {
+        let clip = by_id("pop").clip(&ChordSpec::default(), rhythm("offbeats"));
+        assert_eq!(clip.len(), 64);
+        for (index, note) in clip.iter().enumerate() {
+            let hit = index / 4; // four notes to a chord
+            assert_eq!((note.start, note.length), ((hit / 4) as f64 * 4.0 + 0.5 + (hit % 4) as f64, 0.375));
+        }
+        assert_eq!(by_id("pop").clip(&ChordSpec::default(), rhythm("held")).len(), 16);
+        assert_eq!(by_id("pop").clip_name(0, Scale::Major, rhythm("offbeats")), "Pop in C major (Offbeats)");
+
+        // The same bytes as the plugin writes: these numbers are in its tests too.
+        let bytes = midi_file(&by_id("house-deep").clip(&ChordSpec::default(), rhythm("piano")), "Deep in C major (Piano)");
+        let hash = bytes.iter().fold(2_166_136_261u32, |hash, &byte| (hash ^ u32::from(byte)).wrapping_mul(16_777_619));
+        assert_eq!((bytes.len(), hash), (RHYTHM_CLIP_SIZE, RHYTHM_CLIP_HASH));
+    }
+
+    const RHYTHM_CLIP_SIZE: usize = 1141;
+    const RHYTHM_CLIP_HASH: u32 = 973_933_692;
 
     fn by_id(id: &str) -> &'static Progression {
         &PROGRESSIONS[progression_index(id).unwrap()]
@@ -705,7 +935,7 @@ mod tests {
         let steps = by_id("rnb-neo").steps(0, Scale::Major);
         let mut player = Player::default();
         let mut out = Vec::new();
-        player.process(Some(&steps), &mut out, 1000, 1000.0, 600.0);
+        player.process(Some(&steps), &RHYTHMS[0], &mut out, 1000, 1000.0, 600.0);
         let events: Vec<KeyEvent> = out.iter().map(|t| t.event).collect();
         assert_eq!(
             events[..5],
@@ -729,7 +959,7 @@ mod tests {
         };
 
         // C major, voice-led, close, with a bass note.
-        let pop = by_id("pop").clip(&ChordSpec::default());
+        let pop = by_id("pop").clip(&ChordSpec::default(), &RHYTHMS[0]);
         assert_eq!(pop.len(), 16, "four chords of three notes and a bass note");
         assert_eq!(pitch_classes(&pop, 0.0), [0, 4, 7]);
         assert_eq!(pitch_classes(&pop, 4.0), [2, 7, 11]);
@@ -739,19 +969,19 @@ mod tests {
         assert_eq!(pop.iter().filter(|n| n.start == 4.0).map(|n| n.note).collect::<Vec<_>>(), [43, 55, 59, 62]);
 
         let settings = ChordSpec { key_root: 9, scale: Scale::Minor, bass: false, spread: crate::chord::Spread::Open, ..ChordSpec::default() };
-        let deep = by_id("house-deep").clip(&settings);
+        let deep = by_id("house-deep").clip(&settings, &RHYTHMS[0]);
         assert_eq!(deep.len(), 5 + 5 + 4 + 4, "two ninths and two sevenths");
         assert_eq!(pitch_classes(&deep, 0.0), [0, 4, 7, 9, 11]);
         assert_eq!(pitch_classes(&deep, 8.0), [0, 4, 5, 9]);
 
-        assert_eq!(by_id("pop").clip_name(7, Scale::Major), "Pop in G major");
-        assert_eq!(by_id("trap-step").clip_name(4, Scale::Phrygian), "Half step in E phrygian");
-        assert_eq!(by_id("lament").clip_name(9, Scale::HarmonicMinor), "Lament in A harmonic minor");
+        assert_eq!(by_id("pop").clip_name(7, Scale::Major, &RHYTHMS[0]), "Pop in G major");
+        assert_eq!(by_id("trap-step").clip_name(4, Scale::Phrygian, &RHYTHMS[0]), "Half step in E phrygian");
+        assert_eq!(by_id("lament").clip_name(9, Scale::HarmonicMinor, &RHYTHMS[0]), "Lament in A harmonic minor");
     }
 
     #[test]
     fn the_midi_file() {
-        let bytes = midi_file(&by_id("pop").clip(&ChordSpec::default()), "Pop in C major");
+        let bytes = midi_file(&by_id("pop").clip(&ChordSpec::default(), &RHYTHMS[0]), "Pop in C major");
         assert_eq!(&bytes[..14], [b'M', b'T', b'h', b'd', 0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xe0]);
         assert_eq!(&bytes[14..18], b"MTrk");
         assert_eq!(u32::from_be_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]) as usize, bytes.len() - 22);
