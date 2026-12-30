@@ -887,6 +887,35 @@ void testPerformer()
     std::cout << "Key handling\n";
 
     {
+        // A key held by hand and by the plugin at once (a chord pill of the same note) sounds until both let go.
+        Harness h;
+        const auto own = [] (bool down)
+        {
+            return down ? juce::MidiMessage::noteOn (Performer::ownChannel, 60, (juce::uint8) 96) : juce::MidiMessage::noteOff (Performer::ownChannel, 60);
+        };
+        h.press (60);           h.run (480);
+        h.send (own (true));    h.run (480);
+        h.send (own (false));   h.run (480);
+        check (! h.soundingNotes().empty(), "A key held by hand keeps sounding when the plugin lets go of the same key");
+        h.release (60);         h.run (480);
+        check (h.soundingNotes().empty(), "and stops when the hand lets go too");
+
+        // The other way round.
+        h.send (own (true));    h.run (480);
+        h.press (60);           h.run (480);
+        h.release (60);         h.run (480);
+        check (! h.soundingNotes().empty(), "The plugin's key keeps sounding when the hand lets go of the same key");
+        h.send (own (false));   h.run (480);
+        check (h.soundingNotes().empty() && ! h.doubleOn && ! h.offWithoutOn, "and stops with the plugin, with no doubled or stray notes");
+
+        // Twice by hand is still one hold, and a stray release does nothing.
+        h.press (60);  h.run (480);  h.press (60);  h.run (480);  h.release (60);  h.run (480);
+        check (h.soundingNotes().empty(), "A key pressed twice by hand lets go with one release");
+        h.release (60);  h.send (own (false));  h.run (480);  h.press (60);  h.run (480);  h.release (60);  h.run (480);
+        check (h.soundingNotes().empty() && ! h.offWithoutOn, "Releases with nothing held are ignored");
+    }
+
+    {
         // A playing progression adds to the chords from a point in the block on.
         Harness h;
         h.settings.spec.keyLock = true;
