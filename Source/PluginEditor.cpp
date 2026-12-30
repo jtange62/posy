@@ -716,7 +716,7 @@ PosyEditor::PosyEditor (PosyProcessor& p)
     setUpCombo (arpOctavesBox, ids::arpOctaves);
 
     // Presets
-    presetFolder = posy::userPresetFolder();
+    presetFolder = processor.presetFolder;
     presetBox.setComponentID ("presetList");
     presetBox.setTextWhenNothingSelected ("Unsaved settings");
     presetBox.onAboutToShow = [this]
@@ -927,6 +927,31 @@ PosyEditor::PosyEditor (PosyProcessor& p)
 
     addAndMakeVisible (keyboard);
 
+    // MAP mode. Mappings made elsewhere, such as in the standalone app, are picked up here.
+    processor.reloadMappings();
+    refreshTypingKeys();
+    setWantsKeyboardFocus (true);
+
+    mapButton.setComponentID ("mapMode");
+    mapButton.setTooltip ("Map pads, knobs and typing keys to Posy's controls.");
+    mapButton.setClickingTogglesState (true);
+    mapButton.setColour (juce::TextButton::buttonOnColourId, colours::coral);
+    mapButton.setColour (juce::TextButton::textColourOnId, colours::background);
+    mapButton.onClick = [this] { setMapMode (mapButton.getToggleState()); };
+    addAndMakeVisible (mapButton);
+
+    mapOverlay.boundsOf = [this] (int target) { return mapTargetBounds (target); };
+    mapOverlay.textOf = [this] (int target) { return mapTargetText (target); };
+    mapOverlay.onChosen = [this] (int target) { chooseMapTarget (target); };
+    mapOverlay.onCleared = [this] (int target)
+    {
+        processor.clearMapping (target);
+        refreshTypingKeys();
+        mapOverlay.repaint();
+    };
+    mapOverlay.setComponentID ("mapOverlay");
+    addChildComponent (mapOverlay);
+
     // Children created before the look-and-feel was set need to pick it up.
     sendLookAndFeelChange();
 
@@ -1008,6 +1033,281 @@ juce::Point<float> PosyEditor::inLayout (juce::Point<float> inWindow) const
     return inWindow.transformedBy (layout.inverted());
 }
 
+//==============================================================================
+// MAP mode.
+namespace
+{
+    /** A typing key as the mappings know it, or 0 if it is not one that can be mapped. */
+    int mapKeyCodeOf (const juce::KeyPress& key)
+    {
+        if (key.getModifiers().isCtrlDown() || key.getModifiers().isAltDown() || key.getModifiers().isCommandDown())
+            return 0;
+
+        const int code = key.getKeyCode();
+
+        for (int i = 0; i < 12; ++i)
+            if (code == juce::KeyPress::F1Key + i)
+                return posy::mapKeyF1 + i;
+
+        const int upper = code >= 'a' && code <= 'z' ? code - 'a' + 'A' : code;
+        return (upper >= 'A' && upper <= 'Z') || (upper >= '0' && upper <= '9') ? upper : 0;
+    }
+
+    /** The other way: the code JUCE knows a mapped key by. */
+    int juceKeyCodeOf (int mapKeyCode)
+    {
+        return mapKeyCode >= posy::mapKeyF1 ? juce::KeyPress::F1Key + (mapKeyCode - posy::mapKeyF1) : mapKeyCode;
+    }
+}
+
+void MapOverlay::setChosen (int target)
+{
+    if (target != chosenTarget)
+    {
+        chosenTarget = target;
+        repaint();
+    }
+}
+
+int MapOverlay::targetAt (juce::Point<int> point) const
+{
+    if (boundsOf != nullptr)
+        for (int target = 0; target < posy::maptarget::count; ++target)
+            if (boundsOf (target).contains (point))
+                return target;
+
+    return -1;
+}
+
+// Only the marked controls take clicks; everything else works as usual.
+bool MapOverlay::hitTest (int x, int y)   { return targetAt ({ x, y }) >= 0; }
+
+void MapOverlay::mouseDown (const juce::MouseEvent& event)
+{
+    const int target = targetAt (event.getPosition());
+    if (target < 0)
+        return;
+
+    if (event.mods.isPopupMenu())
+    {
+        if (onCleared != nullptr)
+            onCleared (target);
+    }
+    else if (onChosen != nullptr)
+    {
+        onChosen (target == chosenTarget ? -1 : target);
+    }
+}
+
+void MapOverlay::paint (juce::Graphics& g)
+{
+    if (boundsOf == nullptr || textOf == nullptr)
+        return;
+
+    for (int target = 0; target < posy::maptarget::count; ++target)
+    {
+        const auto area = boundsOf (target).toFloat();
+        if (area.isEmpty())
+            continue;
+
+        const bool isChosen = target == chosenTarget;
+        const auto colour = isChosen ? colours::coral : colours::teal;
+        g.setColour (colour.withAlpha (isChosen ? 0.4f : 0.22f));
+        g.fillRoundedRectangle (area, 6.0f);
+        g.setColour (colour.withAlpha (isChosen ? 1.0f : 0.75f));
+        g.drawRoundedRectangle (area.reduced (0.75f), 6.0f, isChosen ? 2.0f : 1.5f);
+    }
+
+    // What each is mapped to, on a tag across its top edge.
+    const auto tagFont = font (10.5f, true);
+    g.setFont (tagFont);
+
+    for (int target = 0; target < posy::maptarget::count; ++target)
+    {
+        const auto area = boundsOf (target);
+        const bool isChosen = target == chosenTarget;
+        auto text = textOf (target);
+
+        if (area.isEmpty() || (text.isEmpty() && ! isChosen))
+            continue;
+
+        if (text.isEmpty())
+            text = "?";
+
+        const int width = juce::GlyphArrangement::getStringWidthInt (tagFont, text) + 10;
+        const auto tag = juce::Rectangle<int> (width, 16).withCentre ({ area.getCentreX(), area.getY() + 2 })
+                             .constrainedWithin (getLocalBounds().reduced (2)).toFloat();
+
+        g.setColour (isChosen ? colours::coral : colours::background);
+        g.fillRoundedRectangle (tag, 4.0f);
+        g.setColour (isChosen ? colours::coral : colours::teal);
+        g.drawRoundedRectangle (tag.reduced (0.5f), 4.0f, 1.0f);
+        g.setColour (isChosen ? colours::background : colours::teal);
+        g.drawText (text, tag, juce::Justification::centred, false);
+    }
+
+    const char* hint = chosenTarget < 0                              ? "Click a marked control to map it.  Esc when done."
+                     : posy::maptarget::isKnob (chosenTarget)        ? "Turn a knob on your controller.  Delete clears it."
+                                                                     : "Press a pad or type a key.  Delete clears it.";
+    g.setColour (colours::coral);
+    g.setFont (font (12.5f, true));
+    g.drawFittedText (hint, hintArea, juce::Justification::centredRight, 1);
+}
+
+void PosyEditor::setMapMode (bool shouldMap)
+{
+    if (shouldMap == mapMode)
+        return;
+
+    mapMode = shouldMap;
+    mapButton.setToggleState (shouldMap, juce::dontSendNotification);
+    releaseMappedKeys();
+    releaseStep();
+    chooseMapTarget (-1);
+    mapOverlay.setVisible (shouldMap);
+
+    if (shouldMap)
+    {
+        mapOverlay.toFront (false);
+        mapOverlay.grabKeyboardFocus();
+    }
+
+    repaintArea (statusArea);
+}
+
+void PosyEditor::chooseMapTarget (int target)
+{
+    target = mapMode && target >= 0 && target < posy::maptarget::count ? target : -1;
+    mapOverlay.setChosen (target);
+    processor.setLearnTarget (target);
+
+    if (target >= 0)
+        mapOverlay.grabKeyboardFocus();
+}
+
+juce::Rectangle<int> PosyEditor::mapTargetBounds (int target) const
+{
+    using namespace posy::maptarget;
+
+    if (target == play)            return playButton.getBounds();
+    if (target == hold)            return holdButton.getBounds();
+    if (isStep (target))           return target - firstStep < (int) stepKeys.size() ? stepCell (target - firstStep).toNearestInt() : juce::Rectangle<int>();
+    if (isChord (target))          return keyChords.cell (target - firstChord).toNearestInt() + keyChords.getPosition();
+    if (target >= firstPad && target < firstPad + numPads)     return pads[target - firstPad]->getBounds();
+    if (target >= firstMode && target < firstMode + numModes)  return modeButtons[target - firstMode]->getBounds();
+    if (target == presetPrevious)  return previousButton.getBounds();
+    if (target == presetNext)      return nextButton.getBounds();
+    if (isKnob (target))           return knobs[target - firstKnob]->getBounds();
+    return {};
+}
+
+juce::String PosyEditor::mapTargetText (int target) const
+{
+    juce::StringArray parts;
+
+    if (const auto source = processor.mappings().midi (target); source.kind == posy::MapSource::note)
+        parts.add (posy::noteName (source.number));
+    else if (source.kind == posy::MapSource::cc)
+        parts.add ("CC " + juce::String (source.number));
+
+    if (const auto source = processor.mappings().key (target); source.kind == posy::MapSource::key)
+        parts.add (posy::mapKeyName (source.number));
+
+    return parts.joinIntoString (" / ");
+}
+
+/** A pad pressed or a knob turned while a control was chosen: that is its mapping now. */
+void PosyEditor::takeLearnedMapping()
+{
+    const auto source = processor.takeLearned();
+    const int target = mapOverlay.chosen();
+
+    if (source.kind != posy::MapSource::none && target >= 0 && processor.mappings().midi (target) != source)
+    {
+        processor.setMapping (target, source);
+        mapOverlay.repaint();
+    }
+}
+
+/** The on-screen keyboard plays from the typing keys too; a mapped key is taken from it. */
+void PosyEditor::refreshTypingKeys()
+{
+    static const char keys[] = "awsedftgyhujkolp;";
+    keyboard.clearKeyMappings();
+
+    for (int i = 0; keys[i] != 0; ++i)
+        if (processor.mappings().targetForKey (juce::CharacterFunctions::toUpperCase ((juce::juce_wchar) keys[i])) < 0)
+            keyboard.setKeyPressForNote ({ keys[i], 0, 0 }, i);
+}
+
+void PosyEditor::releaseMappedKeys()
+{
+    for (const auto& [code, target] : std::exchange (mappedKeysDown, {}))
+        processor.triggerMapped (target, false);
+}
+
+bool PosyEditor::keyPressed (const juce::KeyPress& key)
+{
+    const int code = mapKeyCodeOf (key);
+
+    if (mapMode)
+    {
+        const int target = mapOverlay.chosen();
+
+        if (key == juce::KeyPress::escapeKey)
+        {
+            setMapMode (false);
+            return true;
+        }
+
+        if (target >= 0 && (key == juce::KeyPress::deleteKey || key == juce::KeyPress::backspaceKey))
+        {
+            processor.clearMapping (target);
+            refreshTypingKeys();
+            mapOverlay.repaint();
+            return true;
+        }
+
+        if (target >= 0 && code != 0 && ! posy::maptarget::isKnob (target))
+        {
+            processor.setMapping (target, { posy::MapSource::key, code });
+            refreshTypingKeys();
+            mapOverlay.repaint();
+            return true;
+        }
+
+        return false;   // anything else, Space above all, is the host's
+    }
+
+    if (const int target = code != 0 ? processor.mappings().targetForKey (code) : -1; target >= 0)
+    {
+        // A key that is held down repeats; only its first press counts.
+        if (std::none_of (mappedKeysDown.begin(), mappedKeysDown.end(), [code] (const auto& held) { return held.first == code; }))
+        {
+            mappedKeysDown.emplace_back (code, target);
+            processor.triggerMapped (target, true);
+        }
+
+        return true;
+    }
+
+    return false;
+}
+
+bool PosyEditor::keyStateChanged (bool)
+{
+    for (size_t i = mappedKeysDown.size(); i-- > 0;)
+    {
+        if (! juce::KeyPress::isKeyCurrentlyDown (juceKeyCodeOf (mappedKeysDown[i].first)))
+        {
+            processor.triggerMapped (mappedKeysDown[i].second, false);
+            mappedKeysDown.erase (mappedKeysDown.begin() + (std::ptrdiff_t) i);
+        }
+    }
+
+    return false;
+}
+
 void PosyEditor::mouseDown (const juce::MouseEvent& event)  { pressStep (stepAt (inLayout (event.position))); }
 void PosyEditor::mouseUp (const juce::MouseEvent&)          { releaseStep(); }
 void PosyEditor::mouseMove (const juce::MouseEvent& event)  { setHoveredStep (stepAt (inLayout (event.position))); }
@@ -1016,6 +1316,8 @@ void PosyEditor::mouseExit (const juce::MouseEvent&)        { setHoveredStep (-1
 PosyEditor::~PosyEditor()
 {
     stopTimer();
+    releaseMappedKeys();
+    processor.setLearnTarget (-1);
     releaseStep();
     if (holdDown)
         processor.setProgressionPlaying (false);
@@ -1167,6 +1469,7 @@ void PosyEditor::updateKeySection (uint32_t chordBits, bool chordChanged)
 void PosyEditor::setPresetFolder (const juce::File& folder)
 {
     presetFolder = folder;
+    processor.presetFolder = folder;
     reloadUserPresets();
     refreshPresetControls();
 }
@@ -1243,25 +1546,8 @@ void PosyEditor::refreshPresetControls()
 /** Steps through the built-in presets, then your own, wrapping round. */
 void PosyEditor::stepPreset (int direction)
 {
+    processor.stepPreset (direction);
     reloadUserPresets();
-
-    const auto& factory = posy::factoryPresets();
-    const int total = (int) (factory.size() + userPresets.size());
-    int next = 0;
-
-    if (const auto* preset = loadedPreset())
-    {
-        const bool isUser = processor.loadedPresetIsUser();
-        const int position = isUser ? (int) factory.size() + (int) (preset - userPresets.data()) : (int) (preset - factory.data());
-        next = (position + direction + total) % total;
-    }
-
-    if (total > 0)
-    {
-        const bool isUser = next >= (int) factory.size();
-        processor.applyPreset (isUser ? userPresets[(size_t) next - factory.size()] : factory[(size_t) next], isUser);
-    }
-
     refreshPresetControls();
 }
 
@@ -1439,6 +1725,29 @@ void PosyEditor::timerCallback()
     // The star after the preset name follows the controls.
     refreshPresetControls();
 
+    // A chord of the progression held from a mapped pad lights its pill.
+    if (const int mappedStep = processor.mappedStep(); mappedStep != lastMappedStep)
+    {
+        lastMappedStep = mappedStep;
+        repaintArea (progressionPanel);
+    }
+
+    if (mapMode)
+    {
+        takeLearnedMapping();
+
+        // The controls it marks can change: the progression's chords come and go.
+        if (const int shown = (int) stepKeys.size(); shown != lastMapSteps)
+        {
+            lastMapSteps = shown;
+            mapOverlay.repaint();
+        }
+    }
+
+    // A typing key let go while the window was not looking (it lost the keyboard) is let go here.
+    if (! mappedKeysDown.empty())
+        keyStateChanged (false);
+
     if (statusText.isNotEmpty() && juce::Time::getMillisecondCounter() - statusTime > 6000)
     {
         statusText.clear();
@@ -1468,7 +1777,7 @@ void PosyEditor::paint (juce::Graphics& g)
 
     g.drawText ("PRESET", presetRow.withWidth (54).withTrimmedLeft (4), juce::Justification::centredLeft);
 
-    if (statusText.isNotEmpty())
+    if (statusText.isNotEmpty() && ! mapMode)   // MAP mode writes its own hint there
     {
         g.setColour (colours::text);
         g.setFont (font (12.0f));
@@ -1517,7 +1826,7 @@ void PosyEditor::paint (juce::Graphics& g)
         for (int i = 0; i < stepNames.size(); ++i)
         {
             const auto cell = stepCell (i);
-            const bool current = heldStep >= 0 ? i == heldStep : lastPlaying && i == lastStep;
+            const bool current = heldStep >= 0 ? i == heldStep : lastMappedStep >= 0 ? i == lastMappedStep : lastPlaying && i == lastStep;
 
             g.setColour (current ? colours::gold : i == hoveredStep ? plain.brighter (0.12f) : plain);
             g.fillRoundedRectangle (cell, twoRows ? 5.0f : 7.0f);
@@ -1607,6 +1916,9 @@ void PosyEditor::resized()
     keyLockButton.setBounds (header.removeFromRight (92));
     header.removeFromRight (28);
     soundBox.setBounds (header.removeFromRight (170));
+    header.removeFromRight (58 + 20);   // the SOUND caption
+    mapButton.setBounds (header.removeFromRight (56).withSizeKeepingCentre (56, 26));
+    mapOverlay.setBounds (0, 0, editorWidth, editorHeight);
 
     area.reduce (16, 0);
 
@@ -1627,6 +1939,7 @@ void PosyEditor::resized()
         row.removeFromLeft (6);
         deleteButton.setBounds (row.removeFromLeft (64));
         statusArea = row.withTrimmedLeft (16);
+        mapOverlay.hintArea = statusArea;
     }
 
     // The key column down the right-hand side

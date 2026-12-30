@@ -52,6 +52,11 @@ int main (int argc, char* argv[])
     juce::ScopedJuceInitialiser_GUI juceInitialiser;
     const juce::File folder (argc > 1 ? juce::String (argv[1]) : juce::File::getCurrentWorkingDirectory().getFullPathName());
 
+    // Mappings are read from and written to a file of the test's own, not yours.
+    const auto mapFile = folder.getChildFile ("midi-map-test.json");
+    mapFile.deleteFile();
+    _putenv_s ("POSY_MIDI_MAP_FILE", mapFile.getFullPathName().toRawUTF8());
+
     PosyProcessor processor;
     processor.setPlayConfigDetails (0, 2, 48000.0, 512);
     processor.prepareToPlay (48000.0, 512);
@@ -755,6 +760,193 @@ int main (int argc, char* argv[])
     check (! file.existsAsFile(), "Delete removes the file");
     check (processor.loadedPresetName().isEmpty() && presetList.getText().isEmpty(), "Nothing is loaded after a delete");
     check (! button (*editor, "presetDelete").isEnabled(), "Delete is off again");
+
+    // 7. MAP mode: click MAP, click a control, press a pad; from then on the pad works that control.
+    {
+        namespace target = posy::maptarget;
+        using Source = posy::MapSource;
+
+        const auto send = [&] (std::initializer_list<juce::MidiMessage> messages)
+        {
+            midi.clear();
+            for (const auto& message : messages)
+                midi.addEvent (message, 0);
+            processor.processBlock (buffer, midi);   // midi now holds what the plugin sent out
+        };
+        const auto chordNow = [&]
+        {
+            const auto bits = processor.performer.displayChord.load();
+            return (bits & 0x80000000u) != 0 ? juce::String (posy::chordName ((int) ((bits >> 24) & 0xfu), bits & 0xffffffu)) : juce::String();
+        };
+        const auto value = [&] (const char* id) { return processor.apvts.getRawParameterValue (id)->load(); };
+        const auto noteOn = [] (int note, int velocity = 100) { return juce::MidiMessage::noteOn (1, note, (juce::uint8) velocity); };
+        const auto noteOff = [] (int note) { return juce::MidiMessage::noteOff (1, note); };
+        const auto controller = [] (int number, int amount) { return juce::MidiMessage::controllerEvent (1, number, amount); };
+
+        processor.applyPreset (factory.front(), false);
+        setParam (processor, ids::keyRoot, 0.0f);
+        setParam (processor, ids::scale, 0.0f);
+        processor.setProgression (posy::progressionIndex ("pop"));   // C  G  Am  F
+        processor.setProgressionPlaying (false);
+        send ({});
+        pump (80);
+
+        auto& mapButton = button (*editor, "mapMode");
+        auto* overlay = editor->findChildWithID ("mapOverlay");
+        check (overlay != nullptr && ! overlay->isVisible() && ! posyEditor->isMapMode(), "MAP mode is off to begin with");
+        check (! processor.mappings().hasMidi(), "Nothing is mapped to begin with");
+
+        mapButton.setToggleState (true, juce::sendNotificationSync);
+        pump (60);
+        check (posyEditor->isMapMode() && overlay != nullptr && overlay->isVisible(), "MAP shows the controls that can be mapped");
+        check (! posyEditor->mapTargetBounds (target::hold).isEmpty() && ! posyEditor->mapTargetBounds (target::firstKnob + 6).isEmpty()
+                   && ! posyEditor->mapTargetBounds (target::firstStep + 3).isEmpty() && posyEditor->mapTargetBounds (target::firstStep + 4).isEmpty(),
+               "It marks HOLD, the knobs and the four chords of the progression, and no fifth chord");
+        check (overlay != nullptr && overlay->hitTest (posyEditor->mapTargetBounds (target::hold).getCentreX(), posyEditor->mapTargetBounds (target::hold).getCentreY())
+                   && ! overlay->hitTest (mapButton.getBounds().getCentreX(), mapButton.getBounds().getCentreY()),
+               "Clicks on a marked control are taken; the MAP button itself still works");
+
+        // A pad: note 40, which would otherwise be the Sus keyswitch.
+        posyEditor->chooseMapTarget (target::hold);
+        send ({ noteOn (40) });
+        pump (80);
+        check (processor.mappings().midi (target::hold) == Source { Source::note, 40 }, "The next pad pressed is mapped to the chosen control");
+        check (processor.performer.heldKeyswitches.load() == 0 && chordNow().isEmpty(), "A pad pressed to map it plays nothing");
+        check (posyEditor->mapTargetText (target::hold) == "E2", "The control shows what it is mapped to, got: " + posyEditor->mapTargetText (target::hold));
+        check (mapFile.loadFileAsString().contains ("hold"), "The mapping is saved");
+        send ({ noteOff (40) });
+        check (! processor.isProgressionPlaying(), "Letting that pad go does nothing yet");
+
+        // A knob.
+        posyEditor->chooseMapTarget (target::firstKnob + 6);   // Reverb
+        send ({ noteOn (41) });
+        pump (80);
+        check (processor.mappings().midi (target::firstKnob + 6).kind == Source::none, "A knob cannot be mapped to a pad");
+        send ({ controller (21, 90) });
+        pump (80);
+        check (processor.mappings().midi (target::firstKnob + 6) == Source { Source::cc, 21 }, "Turning a knob maps it");
+        check (posyEditor->mapTargetText (target::firstKnob + 6) == "CC 21", "A mapped knob shows its controller number");
+
+        // A typing key, on the third chord of the progression; and a pad on the same control.
+        posyEditor->chooseMapTarget (target::firstStep + 2);
+        check (! posyEditor->keyPressed (juce::KeyPress (juce::KeyPress::spaceKey)), "Space is never taken: it belongs to the host");
+        check (posyEditor->keyPressed (juce::KeyPress ('q')), "A typing key is taken while a control is chosen");
+        send ({ noteOn (37) });
+        pump (80);
+        check (processor.mappings().key (target::firstStep + 2) == Source { Source::key, 'Q' }
+                   && processor.mappings().midi (target::firstStep + 2) == Source { Source::note, 37 },
+               "A control can have a pad and a typing key");
+        check (posyEditor->mapTargetText (target::firstStep + 2) == "C#2 / Q", "Both are shown, got: " + posyEditor->mapTargetText (target::firstStep + 2));
+
+        posyEditor->chooseMapTarget (target::firstChord + 3);   // IV
+        send ({ noteOn (39) });
+        pump (80);
+        ok = save (*editor, folder.getChildFile ("posy-map.png")) && ok;
+
+        // Esc leaves MAP mode.
+        check (posyEditor->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey)), "Esc is taken in MAP mode");
+        pump (60);
+        check (! posyEditor->isMapMode() && ! mapButton.getToggleState() && overlay != nullptr && ! overlay->isVisible(), "Esc leaves MAP mode");
+        send ({ noteOff (37), noteOff (39), noteOff (41) });
+
+        // The HOLD pad plays the progression while it is down.
+        setParam (processor, ids::keyLock, 0.0f);
+        send ({ noteOn (40) });
+        check (processor.isProgressionPlaying() && processor.progressionStep() == 0 && chordNow() == "C", "The mapped pad works HOLD, got: " + chordNow());
+        check (processor.performer.heldKeyswitches.load() == 0, "And is no longer a keyswitch");
+        pump (80);
+        check (value (ids::keyLock) > 0.5f, "Playing the progression from a pad turns key lock on");
+        send ({ noteOff (40) });
+        send ({});
+        check (! processor.isProgressionPlaying() && chordNow().isEmpty(), "Letting the pad go stops it");
+
+        // The pad on a chord of the key holds that chord.
+        send ({ noteOn (39, 90) });
+        check (chordNow() == "F", "The mapped pad plays the IV chord, got: " + chordNow());
+        send ({ noteOff (39) });
+        check (chordNow().isEmpty(), "And lets it go");
+
+        // The pad and the key on the progression's third chord.
+        send ({ noteOn (37) });
+        check (chordNow() == "Am" && processor.mappedStep() == 2, "The mapped pad holds the progression's third chord, got: " + chordNow());
+        pump (80);
+        ok = save (*editor, folder.getChildFile ("posy-map-step.png")) && ok;
+        send ({ noteOff (37) });
+        check (chordNow().isEmpty() && processor.mappedStep() < 0, "And lets it go");
+
+        check (posyEditor->keyPressed (juce::KeyPress ('q')), "The mapped typing key is taken");
+        send ({});
+        check (chordNow() == "Am", "The mapped typing key holds the chord too, got: " + chordNow());
+        pump (80);   // the key is not really down, so the window lets it go
+        send ({});
+        check (chordNow().isEmpty(), "A typing key that is no longer down is let go");
+        check (! posyEditor->keyPressed (juce::KeyPress ('z')), "A key that is not mapped is left for the host");
+
+        // The knob.
+        send ({ controller (21, 127) });
+        pump (80);
+        check (value (ids::reverb) > 0.99f, "The mapped knob turns Reverb up, got: " + juce::String (value (ids::reverb)));
+        send ({ controller (21, 0) });
+        pump (80);
+        check (value (ids::reverb) < 0.01f, "And down");
+
+        // A controller on a button: down in its top half; and pads that change a setting.
+        processor.setMapping (target::firstPad + 1, { Source::cc, 30 });          // Min
+        processor.setMapping (target::firstMode + 2, { Source::note, 50 });       // Arp
+        processor.setMapping (target::presetNext, { Source::note, 51 });
+        send ({ controller (30, 127) });
+        pump (80);
+        check (juce::roundToInt (value (ids::quality)) == 2, "A controller pressed works the Min pad");
+        send ({ controller (30, 0) });
+        send ({ controller (30, 127) });
+        pump (80);
+        check (juce::roundToInt (value (ids::quality)) == 0, "Pressed again, it goes back to Auto");
+        send ({ noteOn (50), noteOn (51) });
+        pump (80);
+        check (processor.loadedPresetName() == factory[1].name, "A mapped pad steps to the next preset, got: " + processor.loadedPresetName());
+        send ({ noteOff (50), noteOff (51), noteOn (50) });
+        pump (80);
+        check (juce::roundToInt (value (ids::mode)) == 2, "A mapped pad chooses Arp");
+        send ({ noteOff (50) });
+        processor.applyPreset (factory.front(), false);
+
+        // No pad works two controls; Play is a toggle.
+        processor.setMapping (target::play, { Source::note, 40 });
+        check (processor.mappings().midi (target::hold).kind == Source::none && processor.mappings().targetForNote (40) == target::play,
+               "A pad mapped to another control leaves the first");
+        send ({ noteOn (40) });
+        send ({ noteOff (40) });
+        check (processor.isProgressionPlaying(), "A pad on Play starts the progression, and it carries on when the pad is let go");
+        send ({ noteOn (40) });
+        send ({ noteOff (40) });
+        send ({});
+        check (! processor.isProgressionPlaying(), "Pressed again, it stops");
+
+        // Another Posy, or this one opened again, reads the same mappings.
+        {
+            PosyProcessor another;
+            check (another.mappings().targetForNote (40) == target::play && another.mappings().targetForController (21) == target::firstKnob + 6
+                       && another.mappings().targetForKey ('Q') == target::firstStep + 2,
+                   "The mappings are there for the next Posy that opens");
+        }
+
+        // Delete clears the chosen control.
+        mapButton.setToggleState (true, juce::sendNotificationSync);
+        posyEditor->chooseMapTarget (target::firstStep + 2);
+        check (posyEditor->keyPressed (juce::KeyPress (juce::KeyPress::deleteKey)), "Delete is taken while a control is chosen");
+        check (processor.mappings().key (target::firstStep + 2).kind == Source::none && processor.mappings().midi (target::firstStep + 2).kind == Source::none,
+               "Delete clears what the chosen control was mapped to");
+        mapButton.setToggleState (false, juce::sendNotificationSync);
+        check (! posyEditor->isMapMode(), "MAP again leaves MAP mode");
+        send ({ noteOn (37) });
+        check (processor.performer.heldKeyswitches.load() == 0 && processor.mappings().targetForNote (37) < 0, "A cleared pad plays as it did before");
+        send ({ noteOff (37) });
+
+        for (int i = 0; i < target::count; ++i)
+            processor.clearMapping (i);
+        pump (60);
+        mapFile.deleteFile();
+    }
 
     // Closing the plugin window with a dialog open must not crash.
     button (*editor, "presetSaveAs").onClick();

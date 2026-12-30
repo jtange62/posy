@@ -3,6 +3,7 @@
 
 #include "../Source/ChordEngine.h"
 #include "../Source/KeyTools.h"
+#include "../Source/MidiMap.h"
 #include "../Source/Performer.h"
 #include "../Source/Presets.h"
 
@@ -1116,6 +1117,65 @@ float peakOf (const juce::AudioBuffer<float>& buffer)
     return buffer.getMagnitude (0, buffer.getNumSamples());
 }
 
+void testMidiMap()
+{
+    std::cout << "Mappings\n";
+    namespace target = posy::maptarget;
+
+    std::set<std::string> ids;
+    bool roundTrip = true;
+    for (int i = 0; i < target::count; ++i)
+    {
+        ids.insert (mapTargetId (i));
+        roundTrip = roundTrip && ! mapTargetId (i).empty() && mapTargetFromId (mapTargetId (i)) == i;
+    }
+    check (target::count == 46 && (int) ids.size() == target::count && roundTrip, "Every control that can be mapped has its own name");
+    check (mapTargetId (target::hold) == "hold" && mapTargetId (target::firstStep + 2) == "step3" && mapTargetId (target::firstKnob + 6) == "reverb",
+           "The names are the ones the saved file uses");
+    check (mapTargetFromId ("nonsense") == -1 && mapTargetId (target::count).empty(), "An unknown name is no control");
+    check (target::numSteps == posy::Progression::maxSteps, "There is a control for every chord a progression can have");
+
+    check (mapKeyCode ("Q") == 'Q' && mapKeyCode ("q") == 'Q' && mapKeyCode ("7") == '7' && mapKeyName ('Q') == "Q", "Letters and digits are keys");
+    check (mapKeyCode ("F5") == mapKeyF1 + 4 && mapKeyCode ("F12") == mapKeyF1 + 11 && mapKeyName (mapKeyF1 + 11) == "F12", "So are the function keys");
+    check (mapKeyCode (" ") == 0 && mapKeyCode ("Space") == 0 && mapKeyCode ("F13") == 0 && mapKeyCode ("F0") == 0 && mapKeyCode ("") == 0 && mapKeyName (' ').empty(),
+           "Space is not a key that can be mapped");
+
+    MidiMap map;
+    check (! map.hasMidi() && map.targetForNote (40) == -1 && map.targetForController (21) == -1 && map.targetForKey ('Q') == -1, "A new map is empty");
+
+    map.set (target::hold, { MapSource::note, 40 });
+    map.set (target::hold, { MapSource::key, 'Q' });
+    check (map.hasMidi() && map.targetForNote (40) == target::hold && map.targetForKey ('Q') == target::hold, "A control can have a pad and a typing key");
+    check (map.targetForController (40) == -1, "A note is not a controller of the same number");
+
+    map.set (target::hold, { MapSource::cc, 20 });
+    check (map.targetForNote (40) == -1 && map.targetForController (20) == target::hold && map.targetForKey ('Q') == target::hold,
+           "A new pad replaces the old one and leaves the key");
+
+    map.set (target::play, { MapSource::cc, 20 });
+    map.set (target::play, { MapSource::key, 'Q' });
+    check (map.midi (target::hold).kind == MapSource::none && map.key (target::hold).kind == MapSource::none
+               && map.targetForController (20) == target::play && map.targetForKey ('Q') == target::play,
+           "No pad or key works two controls");
+
+    map.set (target::firstKnob, { MapSource::note, 60 });
+    map.set (target::firstKnob, { MapSource::key, 'K' });
+    check (map.midi (target::firstKnob).kind == MapSource::none && map.targetForNote (60) == -1 && map.targetForKey ('K') == -1, "A knob only follows a controller");
+    map.set (target::firstKnob, { MapSource::cc, 64 });
+    map.set (target::firstKnob + 1, { MapSource::cc, 123 });
+    map.set (target::firstKnob + 2, { MapSource::cc, 200 });
+    map.set (target::play, { MapSource::key, ' ' });
+    check (map.targetForController (64) == -1 && map.targetForController (123) == -1 && map.targetForKey (' ') == -1 && map.targetForKey ('Q') == target::play,
+           "The sustain pedal, all-notes-off and Space cannot be mapped");
+    map.set (target::firstKnob, { MapSource::cc, 21 });
+    check (map.targetForController (21) == target::firstKnob, "A knob follows a controller");
+
+    map.clear (target::play);
+    check (map.targetForController (20) == -1 && map.targetForKey ('Q') == -1 && map.targetForController (21) == target::firstKnob, "Clearing one control leaves the rest");
+    map.clearAll();
+    check (! map.hasMidi() && map.targetForController (21) == -1, "Clearing everything empties it");
+}
+
 void testPlugin (const juce::String& path)
 {
     std::cout << "Plugin in a host: " << path << "\n";
@@ -1282,6 +1342,70 @@ void testPlugin (const juce::String& path)
     check (std::abs (voicing->getValue() - 0.8f) < 0.01f, "Saved settings come back (" + std::to_string (voicing->getValue()) + ")");
 
     plugin->releaseResources();
+
+    // A mapped pad works its control instead of playing. The plugin reads its mappings as it loads.
+    {
+        const auto mapFile = posy::userMidiMapFile();
+        mapFile.replaceWithText (R"({ "version": 1, "mappings": [ { "target": "chord4", "source": "note", "number": 40 },
+                                                                  { "target": "reverb", "source": "cc", "number": 21 } ] })");
+        auto mapped = format.createInstanceFromDescription (description, sampleRate, blockSize, error);
+        mapFile.deleteFile();
+        check (mapped != nullptr, "It loads with mappings: " + error.toStdString());
+
+        if (mapped != nullptr)
+        {
+            mapped->prepareToPlay (sampleRate, blockSize);
+
+            const auto notesFrom = [&] (juce::AudioPluginInstance& instance, const juce::MidiMessage& message)
+            {
+                std::set<int> pitchClasses;
+
+                for (int i = 0; i < 4; ++i)
+                {
+                    juce::MidiBuffer midi;
+                    if (i == 0)
+                        midi.addEvent (message, 0);
+
+                    buffer.clear();
+                    instance.processBlock (buffer, midi);
+
+                    for (const auto metadata : midi)
+                        if (metadata.getMessage().isNoteOn())
+                            pitchClasses.insert (metadata.getMessage().getNoteNumber() % 12);
+                }
+
+                return pitchClasses;
+            };
+
+            plugin->prepareToPlay (sampleRate, blockSize);
+            check (notesFrom (*plugin, juce::MidiMessage::noteOn (1, 40, (juce::uint8) 100)).empty(), "Unmapped, note 40 is a keyswitch and plays nothing");
+            notesFrom (*plugin, juce::MidiMessage::noteOff (1, 40));
+            plugin->releaseResources();
+
+            check (notesFrom (*mapped, juce::MidiMessage::noteOn (1, 40, (juce::uint8) 100)) == std::set<int> ({ 0, 5, 9 }),
+                   "Mapped to the IV chord, note 40 plays F major");
+            notesFrom (*mapped, juce::MidiMessage::noteOff (1, 40));
+
+            const auto reverbOf = [] (juce::AudioPluginInstance& instance) -> juce::AudioProcessorParameter*
+            {
+                for (auto* parameter : instance.getParameters())
+                    if (parameter->getName (32) == "Reverb")
+                        return parameter;
+                return nullptr;
+            };
+
+            if (auto* reverb = reverbOf (*mapped))
+            {
+                notesFrom (*mapped, juce::MidiMessage::controllerEvent (1, 21, 127));
+                // The plugin changes settings on the message thread, so let that run for a moment.
+                juce::Timer::callAfterDelay (250, [] { juce::MessageManager::getInstance()->stopDispatchLoop(); });
+                juce::MessageManager::getInstance()->runDispatchLoop();
+                check (reverb->getValue() > 0.99f, "A mapped knob turns Reverb up (" + std::to_string (reverb->getValue()) + ")");
+            }
+
+            mapped->releaseResources();
+        }
+    }
 }
 }
 
@@ -1290,10 +1414,16 @@ int main (int argc, char* argv[])
 {
     juce::ScopedJuceInitialiser_GUI juceInitialiser;
 
+    // The plugin reads and writes its mappings in a file of the test's own, not yours.
+    const auto mapFile = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("posy-test-midi-map.json");
+    mapFile.deleteFile();
+    _putenv_s ("POSY_MIDI_MAP_FILE", mapFile.getFullPathName().toRawUTF8());
+
     testChordEngine();
     testPerformer();
     testPresets();
     testKey();
+    testMidiMap();
 
     if (argc > 1)
         testPlugin (juce::String (argv[1]));

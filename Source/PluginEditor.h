@@ -129,8 +129,10 @@ public:
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override;
 
-private:
+    /** Where one of the seven buttons is, within the strip. */
     juce::Rectangle<float> cell (int index) const;
+
+private:
     int indexAt (juce::Point<float>) const;
     void release();
 
@@ -182,6 +184,31 @@ private:
     bool dragging = false;
 };
 
+/** Lies over the window while MAP is on: it marks every control that can be
+    mapped, shows what each is mapped to, and takes the clicks meant for them. */
+class MapOverlay final : public juce::Component
+{
+public:
+    MapOverlay()   { setWantsKeyboardFocus (true); }
+
+    std::function<juce::Rectangle<int> (int target)> boundsOf;   // empty if the control is not there
+    std::function<juce::String (int target)> textOf;             // what it is mapped to
+    std::function<void (int target)> onChosen, onCleared;
+    juce::Rectangle<int> hintArea;
+
+    void setChosen (int target);
+    int chosen() const   { return chosenTarget; }
+
+    void paint (juce::Graphics&) override;
+    bool hitTest (int x, int y) override;
+    void mouseDown (const juce::MouseEvent&) override;
+
+private:
+    int targetAt (juce::Point<int>) const;
+
+    int chosenTarget = -1;
+};
+
 /** The preset list. It can refresh itself just before it opens. */
 class PresetBox final : public juce::ComboBox
 {
@@ -222,6 +249,20 @@ public:
     void mouseUp (const juce::MouseEvent&) override;
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override;
+    bool keyPressed (const juce::KeyPress&) override;
+    bool keyStateChanged (bool isKeyDown) override;
+
+    /** MAP mode: click a marked control, then press the pad, turn the knob or
+        type the key that should work it. */
+    void setMapMode (bool shouldMap);
+    bool isMapMode() const                          { return mapMode; }
+    /** Chooses the control to map, as clicking it in MAP mode does; -1 for none. */
+    void chooseMapTarget (int target);
+    /** Where a mappable control is in the window, at its natural size; empty if it is not shown. */
+    juce::Rectangle<int> mapTargetBounds (int target) const;
+    /** What a control is mapped to, as shown on it in MAP mode: "C2", "CC 21", "Q". */
+    juce::String mapTargetText (int target) const;
+
     /** Sets a parameter from its plain value, as one edit the host can undo. */
     void setParameter (const char* paramId, float value);
     void openSaveDialog (const juce::String& suggestedName);
@@ -246,8 +287,18 @@ private:
     void say (const juce::String& message);
     void updateKeySection (uint32_t chordBits, bool chordChanged);
 
+    void takeLearnedMapping();
+    void refreshTypingKeys();
+    void releaseMappedKeys();
+
     PosyProcessor& processor;
     PosyLookAndFeel lookAndFeel;
+
+    juce::TextButton mapButton { "MAP" };
+    MapOverlay mapOverlay;
+    bool mapMode = false;
+    std::vector<std::pair<int, int>> mappedKeysDown;   // typing keys being held: key code, the control it works
+    int lastMappedStep = -1, lastMapSteps = -1;
 
     juce::ComboBox soundBox, keyBox, scaleBox, voicingModeBox, spreadBox, arpPatternBox, arpRateBox, arpOctavesBox;
     juce::ToggleButton keyLockButton { "Key lock" }, bassButton { "Bass note" }, keyswitchButton { "Keyswitches" };

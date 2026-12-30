@@ -1,9 +1,11 @@
 //! MIDI input: listens to every connected MIDI device.
 
 use crate::engine::Msg;
+use crate::midimap::{MapEvent, Routed, Router};
 use crate::performer::KeyEvent;
 use midir::{Ignore, MidiInput, MidiInputConnection};
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
 
 /// Open connections; dropping this closes them.
 #[derive(Default)]
@@ -35,8 +37,16 @@ pub fn parse(bytes: &[u8]) -> Option<Msg> {
     }
 }
 
+/// Where mapped pads and knobs go instead of to the engine: the window, which is woken to act on them.
+#[derive(Clone)]
+pub struct Mapped {
+    pub router: Arc<Mutex<Router>>,
+    pub events: Sender<MapEvent>,
+    pub wake: Arc<dyn Fn() + Send + Sync>,
+}
+
 /// Connects to every MIDI input port that is present right now.
-pub fn connect_all(messages: &Sender<Msg>) -> MidiInputs {
+pub fn connect_all(messages: &Sender<Msg>, mapped: &Mapped) -> MidiInputs {
     let mut inputs = MidiInputs::default();
 
     let probe = match MidiInput::new("Posy") {
@@ -54,13 +64,27 @@ pub fn connect_all(messages: &Sender<Msg>) -> MidiInputs {
         let Ok(mut client) = MidiInput::new("Posy") else { continue };
         client.ignore(Ignore::All);
         let tx = messages.clone();
+        let mapped = mapped.clone();
 
         let connection = client.connect(
             &port,
             "posy-in",
             move |_, bytes, _| {
-                if let Some(msg) = parse(bytes) {
-                    let _ = tx.send(msg);
+                let routed = match mapped.router.lock() {
+                    Ok(mut router) => router.route(bytes),
+                    Err(_) => Routed::Pass,
+                };
+                match routed {
+                    Routed::Pass => {
+                        if let Some(msg) = parse(bytes) {
+                            let _ = tx.send(msg);
+                        }
+                    }
+                    Routed::Swallow => {}
+                    Routed::Event(event) => {
+                        let _ = mapped.events.send(event);
+                        (mapped.wake)();
+                    }
                 }
             },
             (),

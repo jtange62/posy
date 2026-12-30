@@ -20,6 +20,376 @@ PosyProcessor::PosyProcessor()
     setLoadedPreset ("Init", false);
     posy::progressions();  // built here so the audio thread never has to
     posy::rhythms();
+
+    for (auto& wanted : knobWanted)
+        wanted.store (-1.0f);
+
+    mapScratch.ensureSize (4096);
+    reloadMappings();
+    startTimerHz (50);
+}
+
+PosyProcessor::~PosyProcessor()
+{
+    stopTimer();
+}
+
+//==============================================================================
+// Mapping. A mapped note or controller never reaches the chords: it works its
+// control instead. Whatever makes a sound (a chord, the progression) is done
+// here on the audio thread, on time; settings are handed to the message thread.
+void PosyProcessor::reloadMappings()
+{
+    midiMap.clearAll();
+
+    const auto file = posy::userMidiMapFile();
+    if (! file.existsAsFile())
+        return;
+
+    const auto parsed = juce::JSON::parse (file);
+
+    if (const auto* list = parsed["mappings"].getArray())
+    {
+        for (const auto& item : *list)
+        {
+            const int target = posy::mapTargetFromId (item["target"].toString().toStdString());
+            const auto kind = item["source"].toString();
+
+            if (kind == "note")
+                midiMap.set (target, { posy::MapSource::note, (int) item["number"] });
+            else if (kind == "cc")
+                midiMap.set (target, { posy::MapSource::cc, (int) item["number"] });
+            else if (kind == "key")
+                midiMap.set (target, { posy::MapSource::key, posy::mapKeyCode (item["key"].toString().toStdString()) });
+        }
+    }
+}
+
+void PosyProcessor::saveMappings() const
+{
+    juce::Array<juce::var> list;
+
+    for (int target = 0; target < posy::maptarget::count; ++target)
+    {
+        for (const auto source : { midiMap.midi (target), midiMap.key (target) })
+        {
+            if (source.kind == posy::MapSource::none)
+                continue;
+
+            auto* item = new juce::DynamicObject();
+            item->setProperty ("target", juce::String (posy::mapTargetId (target)));
+
+            if (source.kind == posy::MapSource::key)
+            {
+                item->setProperty ("source", "key");
+                item->setProperty ("key", juce::String (posy::mapKeyName (source.number)));
+            }
+            else
+            {
+                item->setProperty ("source", source.kind == posy::MapSource::note ? "note" : "cc");
+                item->setProperty ("number", source.number);
+            }
+
+            list.add (juce::var (item));
+        }
+    }
+
+    auto* root = new juce::DynamicObject();
+    root->setProperty ("version", 1);
+    root->setProperty ("mappings", list);
+
+    const auto file = posy::userMidiMapFile();
+    if (file.getParentDirectory().createDirectory().wasOk())
+        file.replaceWithText (juce::JSON::toString (juce::var (root)));
+}
+
+void PosyProcessor::setMapping (int target, posy::MapSource source)
+{
+    midiMap.set (target, source);
+    saveMappings();
+}
+
+void PosyProcessor::clearMapping (int target)
+{
+    midiMap.clear (target);
+    saveMappings();
+}
+
+void PosyProcessor::setLearnTarget (int target)
+{
+    learned.store (-1);
+    learnTarget.store (target >= 0 && target < posy::maptarget::count ? target : -1);
+}
+
+posy::MapSource PosyProcessor::takeLearned()
+{
+    const int value = learned.exchange (-1);
+    if (value < 0)
+        return {};
+
+    return { (value >> 8) == 1 ? posy::MapSource::note : posy::MapSource::cc, value & 0x7f };
+}
+
+void PosyProcessor::triggerMapped (int target, bool down)
+{
+    using namespace posy::maptarget;
+
+    if (target < 0 || target >= count || isKnob (target))
+        return;
+
+    if (isPlayed (target))
+        toAudio.push (target | (down ? 0x100 : 0));
+    else if (down)
+        changeMapped (target);
+}
+
+void PosyProcessor::setPlain (const char* paramId, float plainValue)
+{
+    if (auto* parameter = apvts.getParameter (paramId))
+    {
+        const float target = parameter->convertTo0to1 (plainValue);
+
+        if (std::abs (target - parameter->getValue()) > 1.0e-6f)
+        {
+            parameter->beginChangeGesture();
+            parameter->setValueNotifyingHost (target);
+            parameter->endChangeGesture();
+        }
+    }
+}
+
+/** A mapped pad, mode button or preset arrow, pressed. Message thread. */
+void PosyProcessor::changeMapped (int target)
+{
+    using namespace posy::maptarget;
+    static const char* const extensionIds[] = { ids::ext6, ids::extMin7, ids::extMaj7, ids::ext9 };
+
+    if (target >= firstPad && target < firstPad + 4)
+    {
+        // Like clicking the pad: the lit chord type again goes back to Auto.
+        const int wanted = target - firstPad + 1;
+        setPlain (ids::quality, juce::roundToInt (param (ids::quality)) == wanted ? 0.0f : (float) wanted);
+    }
+    else if (target >= firstPad + 4 && target < firstPad + numPads)
+    {
+        const char* id = extensionIds[target - firstPad - 4];
+        setPlain (id, param (id) > 0.5f ? 0.0f : 1.0f);
+    }
+    else if (target >= firstMode && target < firstMode + numModes)
+    {
+        setPlain (ids::mode, (float) (target - firstMode));
+    }
+    else if (target == presetPrevious || target == presetNext)
+    {
+        stepPreset (target == presetNext ? 1 : -1);
+    }
+}
+
+void PosyProcessor::applyMappedChanges()
+{
+    // Set before the request is cleared, so there is no moment with neither.
+    if (keyLockWanted.load())
+    {
+        setPlain (ids::keyLock, 1.0f);
+        keyLockWanted.store (false);
+    }
+
+    for (int target = 0; toMessage.pop (target);)
+        changeMapped (target);
+
+    for (int i = 0; i < posy::maptarget::numKnobs; ++i)
+    {
+        if (const float wanted = knobWanted[(size_t) i].exchange (-1.0f); wanted >= 0.0f)
+        {
+            if (auto* parameter = apvts.getParameter (posy::mapKnobIds[i]))
+            {
+                if (std::abs (wanted - parameter->getValue()) > 1.0e-6f)
+                {
+                    parameter->beginChangeGesture();
+                    parameter->setValueNotifyingHost (wanted);
+                    parameter->endChangeGesture();
+                }
+            }
+        }
+    }
+}
+
+void PosyProcessor::stepPreset (int direction)
+{
+    const auto& factory = posy::factoryPresets();
+    const auto user = posy::loadPresetFolder (presetFolder);
+    const int total = (int) (factory.size() + user.size());
+    if (total == 0)
+        return;
+
+    // With no preset loaded, or one that has gone, it starts from the first.
+    const auto name = loadedPresetName();
+    const bool wasUser = loadedPresetIsUser();
+    const auto& list = wasUser ? user : factory;
+    const auto found = std::find_if (list.begin(), list.end(), [&] (const posy::Preset& p) { return p.name == name; });
+    int next = 0;
+
+    if (found != list.end())
+        next = ((wasUser ? (int) factory.size() : 0) + (int) (found - list.begin()) + direction + total) % total;
+
+    const bool isUser = next >= (int) factory.size();
+    applyPreset (isUser ? user[(size_t) next - factory.size()] : factory[(size_t) next], isUser);
+}
+
+/** Takes mapped notes and controllers out of what came in, and acts on them. Audio thread. */
+void PosyProcessor::handleMappedInput (juce::MidiBuffer& midi)
+{
+    if (! midiMap.hasMidi() && learnTarget.load (std::memory_order_relaxed) < 0 && toAudio.isEmpty())
+        return;
+
+    mapScratch.clear();
+
+    for (int press = 0; toAudio.pop (press);)
+        pressMapped (press & 0xff, (press & 0x100) != 0, 96, 0, mapScratch);
+
+    for (const auto meta : midi)
+        if (! handleMappedMessage (meta.getMessage(), meta.samplePosition, mapScratch))
+            mapScratch.addEvent (meta.data, meta.numBytes, meta.samplePosition);
+
+    midi.swapWith (mapScratch);
+}
+
+/** True if the message was a mapped one, or one being learnt, and so is used up. */
+bool PosyProcessor::handleMappedMessage (const juce::MidiMessage& message, int time, juce::MidiBuffer& out)
+{
+    const int learning = learnTarget.load (std::memory_order_relaxed);
+
+    if (message.isNoteOn())
+    {
+        const int note = message.getNoteNumber();
+
+        if (learning >= 0)
+        {
+            if (! posy::maptarget::isKnob (learning))
+                learned.store (0x100 | note, std::memory_order_relaxed);
+            return true;
+        }
+
+        const int target = midiMap.targetForNote (note);
+        if (target < 0)
+            return false;
+
+        pressMapped (target, true, message.getVelocity(), time, out);
+        return true;
+    }
+
+    if (message.isNoteOff())
+    {
+        const int target = midiMap.targetForNote (message.getNoteNumber());
+        if (target < 0)
+            return false;
+
+        pressMapped (target, false, 0, time, out);
+        return true;
+    }
+
+    if (message.isController() && posy::isMappableController (message.getControllerNumber()))
+    {
+        const int number = message.getControllerNumber();
+        const int value = message.getControllerValue();
+
+        if (learning >= 0)
+        {
+            learned.store (0x200 | number, std::memory_order_relaxed);
+            return true;
+        }
+
+        const int target = midiMap.targetForController (number);
+        if (target < 0)
+            return false;
+
+        // A controller turns a knob, or works a button: down in its top half, up in its bottom half.
+        if (posy::maptarget::isKnob (target))
+            knobWanted[(size_t) (target - posy::maptarget::firstKnob)].store ((float) value / 127.0f, std::memory_order_relaxed);
+        else
+            pressMapped (target, value >= 64, 96, time, out);
+
+        return true;
+    }
+
+    return false;
+}
+
+/** A mapped control pressed or let go. Audio thread. */
+void PosyProcessor::pressMapped (int target, bool down, int velocity, int time, juce::MidiBuffer& out)
+{
+    using namespace posy::maptarget;
+
+    if (target < 0 || target >= count || isKnob (target) || mappedDown[(size_t) target] == down)
+        return;
+
+    mappedDown[(size_t) target] = down;
+    const int chosen = chosenProgression.load (std::memory_order_relaxed);
+    const int keyRoot = juce::roundToInt (param (ids::keyRoot));
+    const auto scale = (posy::Scale) juce::roundToInt (param (ids::scale));
+
+    if (target == play)
+    {
+        if (down && chosen >= 0)
+        {
+            const bool shouldPlay = ! progressionPlaying.load (std::memory_order_relaxed);
+            if (shouldPlay)
+                keyLockWanted.store (true, std::memory_order_relaxed);   // a progression is its key's own chords
+            setProgressionPlaying (shouldPlay);
+        }
+    }
+    else if (target == hold)
+    {
+        if (down && chosen >= 0)
+            keyLockWanted.store (true, std::memory_order_relaxed);
+        setProgressionPlaying (down, true);
+    }
+    else if (isStep (target))
+    {
+        const int index = target - firstStep;
+
+        if (down)
+        {
+            const auto& all = posy::progressions();
+            posy::ProgressionStep steps[posy::Progression::maxSteps];
+            const int stepCount = chosen >= 0 && chosen < (int) all.size() ? posy::progressionSteps (all[(size_t) chosen], keyRoot, scale, steps) : 0;
+
+            if (index < stepCount)
+            {
+                keyLockWanted.store (true, std::memory_order_relaxed);
+                auditionChord (steps[index].note, steps[index].extensions);
+                mappedStepHeld = index;
+                mappedStepShown.store (index, std::memory_order_relaxed);
+            }
+        }
+        else if (mappedStepHeld == index)
+        {
+            // Only the chord pressed last is let go; an earlier one was already replaced.
+            releaseAudition();
+            mappedStepHeld = -1;
+            mappedStepShown.store (-1, std::memory_order_relaxed);
+        }
+    }
+    else if (isChord (target))
+    {
+        const int index = target - firstChord;
+
+        if (down)
+        {
+            const int note = posy::chordsInKey (keyRoot, scale)[(size_t) index].note;
+            keyLockWanted.store (true, std::memory_order_relaxed);
+            mappedChordNote[(size_t) index] = note;
+            out.addEvent (juce::MidiMessage::noteOn (1, note, (juce::uint8) juce::jlimit (1, 127, velocity)), time);
+        }
+        else
+        {
+            out.addEvent (juce::MidiMessage::noteOff (1, mappedChordNote[(size_t) index]), time);
+        }
+    }
+    else if (down)
+    {
+        toMessage.push (target);
+    }
 }
 
 //==============================================================================
@@ -234,7 +604,7 @@ posy::PerformSettings PosyProcessor::readPerformSettings() const
                       | (isOn (ids::extMin7) ? posy::extMin7 : 0u)
                       | (isOn (ids::extMaj7) ? posy::extMaj7 : 0u)
                       | (isOn (ids::ext9) ? posy::ext9 : 0u);
-    s.spec.keyLock = isOn (ids::keyLock);
+    s.spec.keyLock = isOn (ids::keyLock) || keyLockWanted.load (std::memory_order_relaxed);
     s.spec.keyRoot = index (ids::keyRoot);
     s.spec.scale = (posy::Scale) index (ids::scale);
     s.spec.voicingMode = (posy::VoicingMode) index (ids::voicingMode);
@@ -336,6 +706,9 @@ void PosyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
     juce::ScopedNoDenormals noDenormals;
     const int numSamples = buffer.getNumSamples();
     buffer.clear();
+
+    // Mapped pads and knobs work their controls and go no further.
+    handleMappedInput (midi);
 
     // The host's tempo and, while it plays, where it is in its timeline.
     double bpm = 120.0, beatsPerBar = 4.0;

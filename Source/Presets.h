@@ -35,6 +35,10 @@ juce::File userPresetFolder();
 /** Documents / Posy / MIDI: where progressions dragged out as MIDI are written. */
 juce::File userMidiFolder();
 
+/** Documents / Posy / midi-map.json: which pads, knobs and keys work which controls.
+    The plugin and the standalone app share it. */
+juce::File userMidiMapFile();
+
 /** Every readable preset in a folder, sorted by name. Files that do not parse are skipped. */
 std::vector<Preset> loadPresetFolder (const juce::File& folder);
 

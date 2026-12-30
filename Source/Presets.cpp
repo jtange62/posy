@@ -193,6 +193,15 @@ juce::File userMidiFolder()
     return userPresetFolder().getSiblingFile ("MIDI");
 }
 
+juce::File userMidiMapFile()
+{
+    // Tests point this somewhere else, so they neither read nor change your own mappings.
+    if (const auto elsewhere = juce::SystemStats::getEnvironmentVariable ("POSY_MIDI_MAP_FILE", {}); elsewhere.isNotEmpty())
+        return juce::File (elsewhere);
+
+    return userPresetFolder().getSiblingFile ("midi-map.json");
+}
+
 juce::String presetFileStem (const juce::String& name)
 {
     juce::String cleaned;

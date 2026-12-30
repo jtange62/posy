@@ -23,6 +23,17 @@ at startup ("Rescan MIDI" picks up a controller plugged in later).
 
 You can also click the on-screen keyboard; lower on a key is louder.
 
+## Mapping pads, knobs and keys (MAP)
+
+Click **MAP** in the header, click one of the marked controls, then press the pad, turn
+the knob or type the key that should work it. Esc, or MAP again, when done; Delete clears
+the chosen control and a right-click clears the one under the mouse. Play, HOLD, the
+progression's chords, the chords of the key, the chord pads, Chord / Strum / Arp, preset
+previous and next and the knobs can all be mapped, each to one MIDI note or controller
+and one typing key (a letter, a digit or F1 to F12; not Space). A mapped typing key works
+its control in place of what it does in the table above. The mappings are kept in
+`Documents/Posy/midi-map.json`, which the plugin shares.
+
 ## Key, circle of fifths and progressions
 
 The column on the right is about the key you are playing in.
@@ -92,6 +103,7 @@ in `Documents\Posy\session.json` and restores them at the next start.
 | `src/engine.rs` | Ties those together; `Params` is every setting |
 | `src/presets.rs` | Built-in presets, saving and loading |
 | `src/audio.rs`, `src/midi.rs` | Audio output (cpal) and MIDI input (midir) |
+| `src/midimap.rs` | Which pad, knob or key works which control, and the file that is kept in |
 | `src/ui.rs` | The window (egui) |
 | `build.rs` | Gives the Windows executable its icon (`../assets/posy.ico`) |
 
@@ -101,4 +113,4 @@ in `Documents\Posy\session.json` and restores them at the next start.
 cargo test --release
 ```
 
-`posy --screenshot shot.png` opens the window, plays a chord, saves a picture and quits. Add `--show-idle` for a picture of the window with nothing playing.
+`posy --screenshot shot.png` opens the window, plays a chord, saves a picture and quits. Add `--show-idle` for a picture of the window with nothing playing, or `--show-map` for MAP mode.
