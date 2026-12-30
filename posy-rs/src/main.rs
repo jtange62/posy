@@ -24,6 +24,7 @@ fn main() -> eframe::Result {
     let mut screenshot: Option<PathBuf> = None;
     let mut screenshot_dialog = false;
     let mut screenshot_idle = false;
+    let mut size: Option<[f32; 2]> = None;
 
     while let Some(arg) = args.next() {
         if arg == "--screenshot" {
@@ -32,18 +33,30 @@ fn main() -> eframe::Result {
             screenshot_dialog = true;
         } else if arg == "--show-idle" {
             screenshot_idle = true;
+        } else if arg == "--size" {
+            // For screenshots at another window size, as WIDTHxHEIGHT.
+            size = args.next().and_then(|text| {
+                let (width, height) = text.split_once('x')?;
+                Some([width.parse().ok()?, height.parse().ok()?])
+            });
         }
     }
 
     // The window's own icon (title bar and taskbar); the executable's is added by build.rs.
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/posy-icon-256.png")).expect("the icon is a PNG");
 
+    // The window opens at the size it had last; screenshots are taken at the natural size unless told.
+    let sensible = |size: &[f32; 2]| size.iter().all(|side| side.is_finite()) && (600.0..=8000.0).contains(&size[0]) && (300.0..=5000.0).contains(&size[1]);
+    let size = if screenshot.is_some() { size } else { presets::load_session().and_then(|session| session.window) };
+    let size = size.filter(sensible).unwrap_or(ui::WINDOW_SIZE);
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Posy")
             .with_icon(icon)
-            .with_inner_size(ui::WINDOW_SIZE)
-            .with_resizable(false),
+            .with_inner_size(size)
+            .with_min_inner_size([ui::WINDOW_SIZE[0] * 0.6, ui::WINDOW_SIZE[1] * 0.6])
+            .with_resizable(true),
         ..Default::default()
     };
 

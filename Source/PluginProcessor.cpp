@@ -41,6 +41,16 @@ void PosyProcessor::auditionChord (int note, unsigned extensions)
     audition.store (juce::jlimit (0, 127, note) | (int) ((extensions & 0xfu) << 8));
 }
 
+void PosyProcessor::setEditorScale (float scale)
+{
+    apvts.state.setProperty ("windowScale", juce::jlimit (0.6f, 2.0f, scale), nullptr);
+}
+
+float PosyProcessor::editorScale() const
+{
+    return juce::jlimit (0.6f, 2.0f, (float) apvts.state.getProperty ("windowScale", 1.0f));
+}
+
 void PosyProcessor::setRhythm (int index)
 {
     const auto& all = posy::rhythms();

@@ -44,14 +44,19 @@ The column on the right is about the key you are playing in.
   play button loops it, one chord to a bar, at the tempo; the bar being played is lit.
   Hold one of its chords under the list to hear it on its own, with its seventh or
   ninth; that stops the progression if it is playing.
+  The HOLD button beside the play button plays the progression from its first chord
+  for as long as it is held down, and stops when you let go.
   In a DAW it follows the transport: while the DAW plays, the chords change on its bar
   lines (bar one plays the first chord, and loops and jumps are followed), and when
   the DAW stops the progression goes quiet and waits, starting again with playback.
   With the DAW stopped, the play button previews the progression on its own.
   Major and minor keys each have their own list. The chords go through the same chord
   engine as the keys, so the pads (m7, 9 ...), Strum and Arp all apply to them.
-- **Genres.** The 77 progressions are grouped: Classic, Hip hop, Trap, Drill, House, R&B,
-  Lo-fi, Afrobeats and Jazz. The
+- **Any size.** Drag the corner of the window (or the edge of the standalone app) to make it
+  larger or smaller, from 60% to 200%. Everything scales with it, and the plugin opens at the
+  size it had last, saved with your project.
+- **Genres.** The 137 progressions are grouped: Classic, Pop, Rock, Hip hop, Trap, Drill, House,
+  EDM, Synthwave, R&B, Lo-fi, Afrobeats, Latin, Gospel, Jazz and Cinematic. The
   genre progressions bring their own sevenths and ninths (Dm9, G7, Cmaj9 ...), taken
   from the key, so they sound right without holding a pad. Trap and Drill are listed
   for minor keys only; for the half-step sound pick the Phrygian scale in the header.

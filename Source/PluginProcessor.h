@@ -59,6 +59,10 @@ public:
     void auditionChord (int note, unsigned extensions);
     void releaseAudition()                { audition.store (-1); }
 
+    /** How large the window was last, as a multiple of its natural size. It is kept in the saved state. */
+    void setEditorScale (float scale);
+    float editorScale() const;
+
     /** Chooses the rhythm the progression is played in, by its place in the list. It is kept in the saved state. */
     void setRhythm (int index);
     int rhythm() const                    { return chosenRhythm.load (std::memory_order_relaxed); }

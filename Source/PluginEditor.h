@@ -152,6 +152,14 @@ private:
     bool waiting = false;
 };
 
+/** Plays the progression for as long as it is held down. */
+class HoldButton final : public juce::Button
+{
+public:
+    HoldButton() : juce::Button ("Hold") {}
+    void paintButton (juce::Graphics&, bool over, bool down) override;
+};
+
 /** Drag it into a DAW to drop the chosen progression there as a MIDI clip. */
 class MidiDragHandle final : public juce::Component,
                              public juce::SettableTooltipClient
@@ -260,6 +268,8 @@ private:
     KeyChordStrip keyChords;
     juce::ComboBox progressionBox, rhythmBox;
     PlayButton playButton;
+    HoldButton holdButton;
+    bool holdDown = false;
     MidiDragHandle midiDrag;
     juce::File midiFolder;
     juce::TooltipWindow tooltips { this, 500 };
@@ -271,6 +281,11 @@ private:
     void setHoveredStep (int index);
     juce::String keyText;
     juce::Rectangle<int> keyPanel, progressionPanel, stepsArea, rhythmArea;
+
+    // Everything is laid out at the natural size, then scaled to fit the window by this.
+    juce::AffineTransform layout;
+    void repaintArea (juce::Rectangle<int> area);
+    juce::Point<float> inLayout (juce::Point<float> inWindow) const;
     int lastKeyRoot = -1, lastScale = -1, lastProgression = -2, lastStep = -2, lastRhythm = -1;
     bool lastPlaying = false, lastWaiting = false, lastKeyLock = false;
 

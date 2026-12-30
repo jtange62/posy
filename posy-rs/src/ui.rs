@@ -119,6 +119,10 @@ pub struct PosyApp {
     /// The rhythm the progression is played in, as a place in the list.
     rhythm: usize,
     sent_rhythm: usize,
+    /// Whether the hold-to-play button is down.
+    hold_down: bool,
+    /// The window's size, kept for the next time the app opens.
+    window_size: Option<[f32; 2]>,
     /// The chord held by pressing one of the progression's chords: its place, its key and what it adds.
     audition: Option<(usize, u8, u32)>,
     /// The key held by pressing one of the chords-in-key buttons.
@@ -171,6 +175,8 @@ impl PosyApp {
             sent_progression: None,
             rhythm: 0,
             sent_rhythm: 0,
+            hold_down: false,
+            window_size: None,
             audition: None,
             chord_button_note: None,
             midi_action: None,
@@ -953,7 +959,7 @@ impl PosyApp {
 
         // The progression list, by genre, with its MIDI handle and play button.
         let top = inner.top() + 50.0;
-        let list = Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width() - 80.0, 28.0));
+        let list = Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width() - 108.0, 28.0));
         let selected = self.progression.map_or("No progression".to_string(), |index| PROGRESSIONS[index].label(scale));
         let minor = is_minor(scale);
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(list), |ui| {
@@ -977,7 +983,7 @@ impl PosyApp {
         });
 
         // Drag this into a DAW to drop the chords there as a MIDI clip; a click shows the file.
-        let handle = Rect::from_min_size(pos2(inner.right() - 74.0, top), vec2(34.0, 28.0));
+        let handle = Rect::from_min_size(pos2(inner.right() - 104.0, top), vec2(32.0, 28.0));
         let can_drag = self.progression.is_some();
         let response = ui.interact(handle, ui.id().with("midi"), if can_drag { Sense::click_and_drag() } else { Sense::hover() });
         let response = response.on_hover_text("Drag onto a track in your DAW to drop these chords there as a MIDI clip.\nClick to show the file.");
@@ -997,8 +1003,36 @@ impl PosyApp {
             self.midi_action = Some(MidiAction::Reveal);
         }
 
-        let play = Rect::from_min_size(pos2(inner.right() - 34.0, top), vec2(34.0, 28.0));
+        // Hold to play: the progression plays from its first chord while this is down.
         let can_play = self.progression.is_some();
+        let hold = Rect::from_min_size(pos2(inner.right() - 68.0, top), vec2(32.0, 28.0));
+        let response = ui.interact(hold, ui.id().with("hold"), if can_play { Sense::click_and_drag() } else { Sense::hover() });
+        let response = response.on_hover_text("Hold to play the progression. Let go to stop.");
+        let down = can_play && response.is_pointer_button_down_on();
+        if down != self.hold_down {
+            self.hold_down = down;
+            if down && !self.playing {
+                self.toggle_playing();
+            } else if !down {
+                self.playing = false;
+            }
+        }
+        let fill = if down { CORAL } else { PAD };
+        painter.rect_filled(hold, Rounding::same(7.0), if can_play && !down && response.hovered() { brighter(fill, 0.1) } else { fill });
+        let faded = darker(MUTED, 0.35);
+        let (glyph, label) = if down {
+            (BACKGROUND, BACKGROUND)
+        } else if can_play {
+            (TEAL, TEXT)
+        } else {
+            (faded, faded)
+        };
+        let tip = pos2(hold.center().x, hold.top() + 9.5);
+        let triangle = vec![tip + vec2(-3.0, -4.5), tip + vec2(-3.0, 4.5), tip + vec2(4.5, 0.0)];
+        painter.add(Shape::convex_polygon(triangle, glyph, Stroke::NONE));
+        painter.text(pos2(hold.center().x, hold.top() + 20.5), Align2::CENTER_CENTER, "HOLD", bold(9.5), label);
+
+        let play = Rect::from_min_size(pos2(inner.right() - 32.0, top), vec2(32.0, 28.0));
         let response = ui.interact(play, ui.id().with("play"), if can_play { Sense::click() } else { Sense::hover() });
         let fill = if self.playing { CORAL } else { PAD };
         let fill = if can_play && response.hovered() { brighter(fill, 0.1) } else { fill };
@@ -1195,6 +1229,33 @@ impl PosyApp {
     // ------------------------------------------------------------- screenshot
 
     /// For `--screenshot`: plays a chord, saves a picture of the window, and quits.
+    /// Everything is laid out at the natural size. This scales it to fit the window and puts it
+    /// in the middle, so the window can be any size.
+    fn fit_to_window(&mut self, ctx: &egui::Context) {
+        let native = ctx.native_pixels_per_point().unwrap_or(1.0).max(0.1);
+        let window = ctx.screen_rect().size() * ctx.pixels_per_point() / native;
+        if window.x < 50.0 || window.y < 50.0 {
+            return; // minimised
+        }
+
+        let zoom = (window.x / WINDOW_SIZE[0]).min(window.y / WINDOW_SIZE[1]).clamp(0.25, 4.0);
+        if (ctx.zoom_factor() - zoom).abs() > 0.0005 {
+            ctx.set_zoom_factor(zoom);
+            ctx.request_repaint();
+        }
+
+        // What is left over goes equally on both sides, on whole pixels.
+        let pixels = native * zoom;
+        let spare = ((window / zoom - Vec2::from(WINDOW_SIZE)) * 0.5).max(Vec2::ZERO);
+        let offset = vec2((spare.x * pixels).round() / pixels, (spare.y * pixels).round() / pixels);
+        ctx.set_transform_layer(egui::LayerId::background(), egui::emath::TSTransform::from_translation(offset));
+
+        let (maximised, minimised) = ctx.input(|i| (i.viewport().maximized.unwrap_or(false), i.viewport().minimized.unwrap_or(false)));
+        if !maximised && !minimised && self.screenshot.is_none() {
+            self.window_size = Some([window.x.round(), window.y.round()]);
+        }
+    }
+
     fn run_screenshot(&mut self, ctx: &egui::Context) {
         let Some(path) = self.screenshot.clone() else { return };
         ctx.request_repaint();
@@ -1245,6 +1306,7 @@ impl PosyApp {
 impl eframe::App for PosyApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.frame += 1;
+        self.fit_to_window(ctx);
         self.handle_computer_keys(ctx);
 
         let display = match self.display.lock() {
@@ -1296,6 +1358,11 @@ impl eframe::App for PosyApp {
         ctx.request_repaint_after(Duration::from_millis(33));
     }
 
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        // Seen around the layout when the window is not quite its shape.
+        BACKGROUND.to_normalized_gamma_f32()
+    }
+
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if self.screenshot.is_some() {
             return;
@@ -1307,6 +1374,7 @@ impl eframe::App for PosyApp {
             tempo: self.tempo,
             progression: self.progression.map(|index| PROGRESSIONS[index].id.to_string()),
             rhythm: Some(RHYTHMS[self.rhythm].id.to_string()),
+            window: self.window_size,
         };
         if let Err(error) = presets::save_session(&session) {
             eprintln!("Could not save the session: {error}");
@@ -1398,6 +1466,9 @@ fn pad_for_key(key: Key) -> Option<usize> {
 }
 
 fn set_up_style(ctx: &egui::Context) {
+    // The window sets the zoom from its own size, so Ctrl with + and - is left alone.
+    ctx.options_mut(|options| options.zoom_with_keyboard = false);
+
     // Segoe UI where it exists (Windows); egui's own font everywhere else.
     let mut fonts = egui::FontDefinitions::default();
     let mut bold_family = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();

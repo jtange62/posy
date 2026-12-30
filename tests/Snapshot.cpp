@@ -161,9 +161,10 @@ int main (int argc, char* argv[])
                     ++count;
             return count;
         };
-        check (listed (true) == 32 && listed (false) == 2, "Major keys list thirty-two progressions, and say trap and drill are for minor keys");
+        check (listed (true) == 59 && listed (false) == 2, "Major keys list 59 progressions, and say trap and drill are for minor keys");
         auto& midiDrag = *dynamic_cast<MidiDragHandle*> (editor->findChildWithID ("progressionMidi"));
         check (! midiDrag.isEnabled(), "The MIDI handle is off until a progression is chosen");
+        check (! editor->findChildWithID ("progressionHold")->isEnabled(), "and so is the hold button");
         progressionList.setSelectedId (posy::progressionIndex ("pop") + 2, juce::sendNotificationSync);
         pump (60);
         check (processor.progression() == posy::progressionIndex ("pop") && play.isEnabled(), "Choosing a progression enables Play");
@@ -259,6 +260,80 @@ int main (int argc, char* argv[])
             editor->mouseUp (mouse ({ 1058.0f, 480.0f }, {}));
             run (3);
             check (chordNow().isEmpty(), "A click elsewhere in the panel plays nothing");
+
+            // The window resizes, and everything in it scales to fit.
+            {
+                auto& holdButton = *editor->findChildWithID ("progressionHold");
+                const auto natural = editor->getLocalArea (&holdButton, holdButton.getLocalBounds());
+                check (editor->isResizable() && natural.getWidth() == 32, "The window can be resized");
+
+                editor->setSize (1884, 918);
+                pump (20);
+                const auto larger = editor->getLocalArea (&holdButton, holdButton.getLocalBounds());
+                check (std::abs (larger.getWidth() - 48) <= 1 && std::abs ((float) larger.getX() - (float) natural.getX() * 1.5f) <= 1.0f,
+                       "At one and a half times the size the buttons are too, got " + larger.toString());
+                check (std::abs (processor.editorScale() - 1.5f) < 0.01f, "and the size is kept for next time");
+                editor->mouseDown (mouse (second * 1.5f, juce::ModifierKeys::leftButtonModifier));
+                run (3);
+                check (chordNow() == "G7", "The pills are pressed where they are drawn at the new size, got " + chordNow());
+                ok = save (*editor, folder.getChildFile ("posy-large.png")) && ok;
+                editor->mouseUp (mouse (second * 1.5f, {}));
+                run (3);
+
+                // A window of another shape keeps the whole layout, in its middle.
+                editor->setSize (1000, 612);
+                pump (20);
+                const auto fitted = editor->getLocalArea (&holdButton, holdButton.getLocalBounds());
+                const float fit = 1000.0f / 1256.0f;
+                check (editor->getLocalBounds().contains (fitted) && std::abs ((float) fitted.getY() - ((float) natural.getY() * fit + (612.0f - 612.0f * fit) * 0.5f)) <= 1.5f,
+                       "A narrower window fits everything in and centres it, got " + fitted.toString());
+                ok = save (*editor, folder.getChildFile ("posy-narrow.png")) && ok;
+
+                editor->setSize (754, 367);
+                pump (20);
+                ok = save (*editor, folder.getChildFile ("posy-small.png")) && ok;
+
+                editor->setSize (1256, 612);
+                pump (20);
+                check (editor->getLocalArea (&holdButton, holdButton.getLocalBounds()) == natural && std::abs (processor.editorScale() - 1.0f) < 0.001f,
+                       "Back at the natural size everything is where it was");
+            }
+
+            // Hold to play: the progression runs from its first chord while the button is down.
+            {
+                auto& hold = *dynamic_cast<juce::Button*> (editor->findChildWithID ("progressionHold"));
+                check (hold.isEnabled() && ! processor.isProgressionPlaying(), "The hold button is ready once a progression is chosen");
+                hold.setState (juce::Button::buttonDown);
+                run (20);
+                pump (60);
+                check (processor.isProgressionPlaying() && chordNow() == "Dm9" && processor.progressionStep() == 0,
+                       "Holding it plays the progression from its first chord, got " + chordNow());
+                check (play.getToggleState(), "and the play button shows it is playing");
+                ok = save (*editor, folder.getChildFile ("posy-hold.png")) && ok;
+                run (188);
+                check (chordNow() == "G7" && processor.progressionStep() == 1, "It carries on to the next chord while held, got " + chordNow());
+                hold.setState (juce::Button::buttonNormal);
+                run (3);
+                check (! processor.isProgressionPlaying() && chordNow().isEmpty() && processor.progressionStep() == -1, "Letting go stops it");
+
+                // Held again, it starts over from the first chord.
+                hold.setState (juce::Button::buttonDown);
+                run (20);
+                check (chordNow() == "Dm9", "Held again it starts from the first chord, got " + chordNow());
+                hold.setState (juce::Button::buttonNormal);
+                run (3);
+
+                // The play button's loop ends too when the hold button is pressed and let go.
+                play.onClick();
+                run (20);
+                hold.setState (juce::Button::buttonDown);
+                run (5);
+                check (processor.isProgressionPlaying(), "Pressed while it loops, it keeps playing");
+                hold.setState (juce::Button::buttonNormal);
+                run (3);
+                check (! processor.isProgressionPlaying(), "and letting go stops the loop");
+                pump (60);
+            }
 
             // Pressed while the progression plays that very chord: it stops, and the chord stays down.
             play.onClick();
@@ -479,7 +554,7 @@ int main (int argc, char* argv[])
         circle.onKeyChosen (9, true);
         pump (80);
         check (processor.progression() == -1, "Moving to a minor key clears a major-key progression");
-        check (listed (true) == 45 && listed (false) == 0, "Minor keys list forty-five progressions");
+        check (listed (true) == 78 && listed (false) == 0, "Minor keys list 78 progressions");
         check (! midiDrag.isEnabled(), "With no progression the MIDI handle is off again");
         ok = save (*editor, folder.getChildFile ("posy-key-minor.png")) && ok;
 

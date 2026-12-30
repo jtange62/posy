@@ -40,10 +40,14 @@ The column on the right is about the key you are playing in.
   play button loops it, one chord to a bar, at the tempo (Space starts and stops it); the bar being played is lit.
   Hold one of its chords under the list to hear it on its own, with its seventh or
   ninth; that stops the progression if it is playing.
+  The HOLD button beside the play button plays the progression from its first chord
+  for as long as it is held down, and stops when you let go.
   Major and minor keys each have their own list. The chords go through the same chord
   engine as the keys, so the pads (m7, 9 ...), Strum and Arp all apply to them.
-- **Genres.** The 77 progressions are grouped: Classic, Hip hop, Trap, Drill, House, R&B,
-  Lo-fi, Afrobeats and Jazz. The
+- **Any size.** Drag an edge or corner of the window to make it larger or smaller, or maximise
+  it. Everything scales to fit, and the app opens at the size it had last.
+- **Genres.** The 137 progressions are grouped: Classic, Pop, Rock, Hip hop, Trap, Drill, House,
+  EDM, Synthwave, R&B, Lo-fi, Afrobeats, Latin, Gospel, Jazz and Cinematic. The
   genre progressions bring their own sevenths and ninths (Dm9, G7, Cmaj9 ...), taken
   from the key, so they sound right without holding a pad. Trap and Drill are listed
   for minor keys only; for the half-step sound pick the Phrygian scale in the header.
