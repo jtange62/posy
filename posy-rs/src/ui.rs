@@ -8,6 +8,7 @@ use crate::key::{
     RHYTHM_GROUPS,
 };
 use crate::midi::{self, MidiInputs};
+use crate::midimap::{self, MapEvent, MidiMap, Router, Source};
 use crate::performer::{keyswitch_index, ArpPattern, Display, KeyEvent, PlayMode, KEYSWITCH_HIGH, KEYSWITCH_LOW};
 use crate::presets::{self, Preset, Session};
 use crate::synth::SOUNDS;
@@ -17,7 +18,7 @@ use eframe::egui::{
 use std::collections::HashMap;
 use std::f32::consts::TAU;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -132,6 +133,23 @@ pub struct PosyApp {
     /// What the MIDI handle was asked to do this frame.
     midi_action: Option<MidiAction>,
 
+    /// Which pad, knob or typing key works which control.
+    map: MidiMap,
+    /// What the MIDI threads need of it, and what they send back.
+    mapped: midi::Mapped,
+    map_events: Receiver<MapEvent>,
+    /// MAP mode: click a marked control, then press the pad, turn the knob or type the key for it.
+    map_mode: bool,
+    map_chosen: Option<usize>,
+    /// Where each mappable control was drawn this frame.
+    map_rects: [Option<Rect>; midimap::COUNT],
+    /// Typing keys being held, and the control each works.
+    mapped_keys: HashMap<Key, usize>,
+    /// Held through a mapping: HOLD, one of the progression's chords, and chords of the key (by the key each pressed).
+    mapped_hold: bool,
+    mapped_step: Option<usize>,
+    mapped_chords: [Option<u8>; midimap::CHORDS],
+
     mouse_note: Option<u8>,
     key_notes: HashMap<Key, u8>,
     key_pads: [bool; 8],
@@ -142,17 +160,31 @@ pub struct PosyApp {
     screenshot_dialog: bool,
     /// Take the picture of the window as it opens, with nothing playing.
     screenshot_idle: bool,
+    /// With `--screenshot`: show MAP mode, with a few controls mapped.
+    screenshot_map: bool,
     frame: u64,
 }
 
 impl PosyApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, screenshot: Option<PathBuf>, screenshot_dialog: bool, screenshot_idle: bool) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, screenshot: Option<PathBuf>, screenshot_dialog: bool, screenshot_idle: bool, screenshot_map: bool) -> Self {
         set_up_style(&cc.egui_ctx);
 
         let (messages, receiver) = channel();
         let display = Arc::new(Mutex::new(Display::default()));
         let audio = audio::start(receiver, display.clone());
-        let midi = midi::connect_all(&messages);
+
+        // Mapped pads and knobs come to the window, which is woken to act on them at once.
+        // Screenshot runs start with nothing mapped and leave your mappings alone.
+        let map = match (&screenshot, midimap::file_path()) {
+            (None, Some(path)) => MidiMap::load(&path),
+            _ => MidiMap::default(),
+        };
+        let mut router = Router::default();
+        router.set_map(&map);
+        let (map_sender, map_events) = channel();
+        let ctx = cc.egui_ctx.clone();
+        let mapped = midi::Mapped { router: Arc::new(Mutex::new(router)), events: map_sender, wake: Arc::new(move || ctx.request_repaint()) };
+        let midi = midi::connect_all(&messages, &mapped);
 
         let factory = presets::factory();
         let user = presets::user_dir().map(|dir| presets::load_dir(&dir)).unwrap_or_default();
@@ -183,6 +215,16 @@ impl PosyApp {
             audition: None,
             chord_button_note: None,
             midi_action: None,
+            map,
+            mapped,
+            map_events,
+            map_mode: false,
+            map_chosen: None,
+            map_rects: [None; midimap::COUNT],
+            mapped_keys: HashMap::new(),
+            mapped_hold: false,
+            mapped_step: None,
+            mapped_chords: [None; midimap::CHORDS],
             mouse_note: None,
             key_notes: HashMap::new(),
             key_pads: [false; 8],
@@ -190,6 +232,7 @@ impl PosyApp {
             screenshot,
             screenshot_dialog,
             screenshot_idle,
+            screenshot_map,
             frame: 0,
         };
 
@@ -213,6 +256,15 @@ impl PosyApp {
 
     fn send(&self, msg: Msg) {
         let _ = self.messages.send(msg);
+    }
+
+    /// Sends the settings to the engine if they have changed.
+    fn send_params(&mut self) {
+        if self.sent_params != Some(self.params) {
+            self.params = self.params.sanitised();
+            self.send(Msg::Params(self.params));
+            self.sent_params = Some(self.params);
+        }
     }
 
     fn say(&mut self, text: impl Into<String>) {
@@ -300,9 +352,206 @@ impl PosyApp {
         }
     }
 
+    // ---------------------------------------------------------------- mapping
+
+    /// After a change to the mappings: tell the MIDI threads and save the file.
+    fn map_changed(&mut self) {
+        if let Ok(mut router) = self.mapped.router.lock() {
+            router.set_map(&self.map);
+        }
+        if self.screenshot.is_some() {
+            return;
+        }
+        let saved = midimap::file_path().ok_or_else(|| "no documents folder".to_string()).and_then(|path| self.map.save(&path).map_err(|e| e.to_string()));
+        if let Err(error) = saved {
+            self.say(format!("Could not save the mappings: {error}"));
+        }
+    }
+
+    /// Chooses the control to map; the next pad, knob or key is its mapping. `None` for none.
+    fn choose_map_target(&mut self, target: Option<usize>) {
+        self.map_chosen = target.filter(|_| self.map_mode);
+        if let Ok(mut router) = self.mapped.router.lock() {
+            router.learning = self.map_chosen.map(midimap::is_knob);
+        }
+    }
+
+    fn set_map_mode(&mut self, on: bool) {
+        self.map_mode = on;
+        self.choose_map_target(None);
+        self.release_mapped();
+    }
+
+    /// Lets go of what mapped typing keys hold. Pads are left alone: they work
+    /// whether or not the window has the keyboard.
+    fn release_mapped_keys(&mut self) {
+        let targets: Vec<usize> = self.mapped_keys.drain().map(|(_, target)| target).collect();
+        for target in targets {
+            self.trigger_mapped(target, false, 0);
+        }
+    }
+
+    /// Lets go of everything held through a mapping.
+    fn release_mapped(&mut self) {
+        self.release_mapped_keys();
+        self.mapped_hold = false;
+        self.mapped_step = None;
+        for index in 0..midimap::CHORDS {
+            if let Some(note) = self.mapped_chords[index].take() {
+                self.send(Msg::Key(KeyEvent::Up { note }));
+            }
+        }
+    }
+
+    /// A mapped control pressed or let go: it does what clicking the control does.
+    fn trigger_mapped(&mut self, target: usize, down: bool, velocity: u8) {
+        use midimap::*;
+
+        match target {
+            PLAY => {
+                if down {
+                    self.toggle_playing();
+                }
+            }
+            // The HOLD button and the progression's chords are held as the mouse holds them.
+            HOLD => self.mapped_hold = down,
+            t if (FIRST_STEP..FIRST_STEP + STEPS).contains(&t) => {
+                let index = t - FIRST_STEP;
+                if down {
+                    self.mapped_step = Some(index);
+                } else if self.mapped_step == Some(index) {
+                    self.mapped_step = None; // only the one pressed last is let go
+                }
+            }
+            t if (FIRST_CHORD..FIRST_CHORD + CHORDS).contains(&t) => {
+                let index = t - FIRST_CHORD;
+                if let Some(note) = self.mapped_chords[index].take() {
+                    self.send(Msg::Key(KeyEvent::Up { note }));
+                }
+                if down {
+                    // The key's chords need key lock, and need it before the key goes down.
+                    self.params.key_lock = true;
+                    self.send_params();
+                    let note = chords_in_key(self.params.key_root, self.params.scale)[index].note;
+                    self.mapped_chords[index] = Some(note);
+                    self.send(Msg::Key(KeyEvent::Down { note, velocity: velocity.clamp(1, 127) }));
+                }
+            }
+            t if (FIRST_PAD..FIRST_PAD + PADS).contains(&t) && down => {
+                let index = t - FIRST_PAD;
+                if index < 4 {
+                    // The lit chord type again returns to Auto.
+                    let lit = self.params.quality == PAD_QUALITIES[index];
+                    self.params.quality = if lit { Quality::Auto } else { PAD_QUALITIES[index] };
+                } else {
+                    let extension = self.extension_mut(index);
+                    *extension = !*extension;
+                }
+            }
+            t if (FIRST_MODE..FIRST_MODE + MODES).contains(&t) && down => self.params.mode = PlayMode::ALL[t - FIRST_MODE],
+            PRESET_PREVIOUS if down => self.step_preset(-1),
+            PRESET_NEXT if down => self.step_preset(1),
+            _ => {}
+        }
+    }
+
+    /// A mapped knob turned to somewhere from 0 to 1.
+    fn turn_mapped(&mut self, target: usize, value: f32) {
+        let value = value.clamp(0.0, 1.0);
+        let bipolar = value * 2.0 - 1.0;
+        let p = &mut self.params;
+
+        match target.wrapping_sub(midimap::FIRST_KNOB) {
+            0 => p.voicing = value,
+            1 => p.tone = bipolar,
+            2 => p.attack = bipolar,
+            3 => p.release = bipolar,
+            4 => p.chorus = value,
+            5 => p.delay = value,
+            6 => p.reverb = value,
+            7 => p.volume_db = -36.0 + value * 42.0,
+            _ => {}
+        }
+    }
+
+    /// What the mapped pads and knobs have sent since the last frame.
+    fn handle_map_events(&mut self) {
+        while let Ok(event) = self.map_events.try_recv() {
+            match event {
+                MapEvent::Learned(source) => {
+                    if let Some(target) = self.map_chosen {
+                        if self.map.midi(target) != Some(source) && self.map.set(target, source) {
+                            self.map_changed();
+                        }
+                    }
+                }
+                MapEvent::Press { target, down, velocity } => self.trigger_mapped(target, down, velocity),
+                MapEvent::Turn { target, value } => self.turn_mapped(target, value),
+            }
+        }
+    }
+
+    /// MAP mode: marks every control that can be mapped, shows what each is mapped
+    /// to, and takes the clicks meant for them. Drawn last, so it lies on top.
+    fn map_overlay(&mut self, ui: &mut egui::Ui) {
+        let painter = ui.painter().clone();
+        let mut clicked = None;
+        let mut cleared = None;
+
+        for target in 0..midimap::COUNT {
+            let Some(rect) = self.map_rects[target] else { continue };
+            let response = ui.interact(rect, ui.id().with(("map", target)), Sense::click_and_drag());
+            if response.secondary_clicked() {
+                cleared = Some(target);
+            } else if response.clicked() || response.drag_started() {
+                clicked = Some(target);
+            }
+
+            let chosen = self.map_chosen == Some(target);
+            let colour = if chosen { CORAL } else { TEAL };
+            painter.rect_filled(rect, Rounding::same(6.0), colour.gamma_multiply(if chosen { 0.4 } else { 0.22 }));
+            painter.rect_stroke(rect.shrink(0.75), Rounding::same(6.0), stroke(if chosen { 2.0 } else { 1.5 }, colour.gamma_multiply(if chosen { 1.0 } else { 0.75 })));
+        }
+
+        // What each is mapped to, on a tag across its top edge.
+        let window = Rect::from_min_size(Pos2::ZERO, Vec2::from(WINDOW_SIZE)).shrink(2.0);
+        for target in 0..midimap::COUNT {
+            let Some(rect) = self.map_rects[target] else { continue };
+            let chosen = self.map_chosen == Some(target);
+            let mut text = self.map.text(target);
+            if text.is_empty() {
+                if !chosen {
+                    continue;
+                }
+                text = "?".into();
+            }
+
+            let (fill, edge, ink) = if chosen { (CORAL, CORAL, BACKGROUND) } else { (BACKGROUND, TEAL, TEAL) };
+            let galley = painter.layout_no_wrap(text, bold(10.5), ink);
+            let size = vec2(galley.size().x + 10.0, 16.0);
+            let centre = pos2(
+                rect.center().x.clamp(window.left() + size.x * 0.5, window.right() - size.x * 0.5),
+                (rect.top() + 2.0).clamp(window.top() + 8.0, window.bottom() - 8.0),
+            );
+            let tag = Rect::from_center_size(centre, size);
+            painter.rect_filled(tag, Rounding::same(4.0), fill);
+            painter.rect_stroke(tag.shrink(0.5), Rounding::same(4.0), stroke(1.0, edge));
+            painter.galley(tag.center() - galley.size() * 0.5, galley, ink);
+        }
+
+        if let Some(target) = cleared {
+            self.map.clear(target);
+            self.map_changed();
+        } else if let Some(target) = clicked {
+            // Clicking the chosen one again lets it go.
+            self.choose_map_target((self.map_chosen != Some(target)).then_some(target));
+        }
+    }
+
     // ------------------------------------------------------------------ input
 
     fn release_computer_keys(&mut self) {
+        self.release_mapped_keys();
         let notes: Vec<u8> = self.key_notes.drain().map(|(_, note)| note).collect();
         for note in notes {
             self.send(Msg::Key(KeyEvent::Up { note }));
@@ -335,6 +584,10 @@ impl PosyApp {
             }
 
             if !pressed {
+                if let Some(target) = self.mapped_keys.remove(&key) {
+                    self.trigger_mapped(target, false, 0);
+                    continue;
+                }
                 if let Some(note) = self.key_notes.remove(&key) {
                     self.send(Msg::Key(KeyEvent::Up { note }));
                 }
@@ -350,6 +603,28 @@ impl PosyApp {
             }
 
             if typing || modifiers.any() {
+                continue;
+            }
+
+            // MAP mode: a key typed while a control is chosen is its mapping. Nothing plays meanwhile.
+            let code = midimap::key_code(key.name());
+            if self.map_mode {
+                match (key, self.map_chosen, code) {
+                    (Key::Escape, _, _) => self.set_map_mode(false),
+                    (Key::Delete | Key::Backspace, Some(target), _) => {
+                        self.map.clear(target);
+                        self.map_changed();
+                    }
+                    (_, Some(target), Some(code)) if self.map.set(target, Source::Key(code)) => self.map_changed(),
+                    _ => {}
+                }
+                continue;
+            }
+
+            // A mapped key works its control in place of what it usually does.
+            if let Some(target) = code.and_then(|code| self.map.target_for_key(code)) {
+                self.mapped_keys.insert(key, target);
+                self.trigger_mapped(target, true, 96);
                 continue;
             }
 
@@ -396,6 +671,12 @@ impl PosyApp {
 
         painter.text(sound_rect.left_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, "SOUND", bold(11.0), MUTED);
 
+        // MAP mode: map pads, knobs and typing keys to the controls.
+        let map_rect = Rect::from_min_size(pos2(sound_rect.left() - 134.0, row.top() + 1.0), vec2(56.0, 26.0));
+        if flat_button(ui, map_rect, "MAP", self.map_mode, true) {
+            self.set_map_mode(!self.map_mode);
+        }
+
         let sounds: Vec<(usize, &str)> = SOUNDS.iter().enumerate().map(|(i, s)| (i, s.name)).collect();
         combo(ui, sound_rect, "sound", &mut self.params.sound, &sounds);
         ui.put(lock_rect, egui::Checkbox::new(&mut self.params.key_lock, "Key lock"));
@@ -412,6 +693,8 @@ impl PosyApp {
 
         painter.text(pos2(20.0, top + 14.0), Align2::LEFT_CENTER, "PRESET", bold(11.0), MUTED);
 
+        self.map_rects[midimap::PRESET_PREVIOUS] = Some(cell(74.0, 28.0));
+        self.map_rects[midimap::PRESET_NEXT] = Some(cell(360.0, 28.0));
         if flat_button(ui, cell(74.0, 28.0), "<", false, true) {
             self.step_preset(-1);
         }
@@ -545,6 +828,7 @@ impl PosyApp {
                 *self.extension_mut(index)
             };
             let hint = self.params.keyswitches.then_some(PAD_KEY_HINTS[index]);
+            self.map_rects[midimap::FIRST_PAD + index] = Some(pad_rect);
 
             if pad(ui, pad_rect, PAD_LABELS[index], hint, lit, held, accent) {
                 if index < 4 {
@@ -577,6 +861,7 @@ impl PosyApp {
         };
 
         for (i, mode) in PlayMode::ALL.into_iter().enumerate() {
+            self.map_rects[midimap::FIRST_MODE + i] = Some(in_thirds(i, inner.top(), 30.0));
             if flat_button(ui, in_thirds(i, inner.top(), 30.0), mode.label(), self.params.mode == mode, true) {
                 self.params.mode = mode;
             }
@@ -627,6 +912,12 @@ impl PosyApp {
         let trim = |v: f32| format!("{:+.0}", v * 100.0);
         let decibels = |v: f32| format!("{v:.1} dB");
         let defaults = Params::default();
+        let row = rect.shrink2(vec2(10.0, 8.0));
+        let width = row.width() / midimap::KNOBS as f32;
+        for i in 0..midimap::KNOBS {
+            let cell = Rect::from_min_size(pos2(row.left() + i as f32 * width, row.top()), vec2(width, row.height()));
+            self.map_rects[midimap::FIRST_KNOB + i] = Some(cell.shrink2(vec2(6.0, 0.0)));
+        }
         let p = &mut self.params;
 
         type Format = dyn Fn(f32) -> String;
@@ -640,9 +931,6 @@ impl PosyApp {
             ("Reverb", &mut p.reverb, 0.0..=1.0, defaults.reverb, false, &percent),
             ("Volume", &mut p.volume_db, -36.0..=6.0, defaults.volume_db, false, &decibels),
         ];
-
-        let row = rect.shrink2(vec2(10.0, 8.0));
-        let width = row.width() / knobs.len() as f32;
 
         for (i, (label, value, range, default, bipolar, format)) in knobs.into_iter().enumerate() {
             let cell = Rect::from_min_size(pos2(row.left() + i as f32 * width, row.top()), vec2(width, row.height()));
@@ -942,6 +1230,7 @@ impl PosyApp {
         let mut pressed = None;
         for (index, chord) in in_key.iter().enumerate() {
             let cell = Rect::from_min_size(pos2(inner.left() + index as f32 * (width + gap), inner.top()), vec2(width, 42.0));
+            self.map_rects[midimap::FIRST_CHORD + index] = Some(cell);
             let response = ui.interact(cell, ui.id().with(("in-key", index)), Sense::click_and_drag());
             if response.is_pointer_button_down_on() {
                 pressed = Some(chord.note);
@@ -1028,7 +1317,9 @@ impl PosyApp {
         let hold = Rect::from_min_size(pos2(inner.right() - 68.0, top), vec2(32.0, 28.0));
         let response = ui.interact(hold, ui.id().with("hold"), if can_play { Sense::click_and_drag() } else { Sense::hover() });
         let response = response.on_hover_text("Hold to play the progression. Let go to stop.\nHolding Space does the same; a tap of Space starts or stops it.");
-        let down = can_play && response.is_pointer_button_down_on();
+        self.map_rects[midimap::HOLD] = Some(hold);
+        // A pad or key mapped to it holds it as the mouse does.
+        let down = can_play && (response.is_pointer_button_down_on() || self.mapped_hold);
         if down != self.hold_down {
             self.hold_down = down;
             if down && !self.playing {
@@ -1055,6 +1346,7 @@ impl PosyApp {
         painter.text(pos2(hold.center().x, hold.top() + 20.5), Align2::CENTER_CENTER, "HOLD", bold(9.5), label);
 
         let play = Rect::from_min_size(pos2(inner.right() - 32.0, top), vec2(32.0, 28.0));
+        self.map_rects[midimap::PLAY] = Some(play);
         let response = ui.interact(play, ui.id().with("play"), if can_play { Sense::click() } else { Sense::hover() });
         let fill = if self.playing { CORAL } else { PAD };
         let fill = if can_play && response.hovered() { brighter(fill, 0.1) } else { fill };
@@ -1128,8 +1420,12 @@ impl PosyApp {
         for (index, chord) in chords.iter().enumerate() {
             let (row, column) = ((index / per_row) as f32, (index % per_row) as f32);
             let cell = Rect::from_min_size(pos2(inner.left() + column * (width + gap), top + row * (height + 4.0)), vec2(width, height));
+            if index < midimap::STEPS {
+                self.map_rects[midimap::FIRST_STEP + index] = Some(cell);
+            }
             let response = ui.interact(cell, ui.id().with(("step", index)), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            if response.is_pointer_button_down_on() {
+            // Held by the mouse, or by a pad or key mapped to it.
+            if response.is_pointer_button_down_on() || (pressed.is_none() && self.mapped_step == Some(index)) {
                 let (note, extensions) = steps.get(index);
                 pressed = Some((index, note, extensions));
             }
@@ -1165,9 +1461,13 @@ impl PosyApp {
 
         // A recent message (a save, an error) takes the place of the device line for a few seconds.
         let recent = self.status.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(6)).map(|(text, _)| text.clone());
-        let (text, colour) = match recent {
-            Some(text) => (text, TEXT),
-            None => (format!("{audio}   ·   {midi}"), if self.audio.is_ok() { MUTED } else { CORAL }),
+        let (text, colour) = match (recent, self.map_mode, self.map_chosen) {
+            (Some(text), ..) => (text, TEXT),
+            // MAP mode says what to do next.
+            (None, true, None) => ("MAP: click a marked control, then press the pad, turn the knob or type the key that should work it.  Right-click clears one.  Esc when done.".into(), CORAL),
+            (None, true, Some(target)) if midimap::is_knob(target) => ("MAP: turn a knob on your controller.  Delete clears it.  Esc when done.".into(), CORAL),
+            (None, true, Some(_)) => ("MAP: press a pad or type a key.  Delete clears it.  Esc when done.".into(), CORAL),
+            (None, false, _) => (format!("{audio}   ·   {midi}"), if self.audio.is_ok() { MUTED } else { CORAL }),
         };
 
         let galley = painter.layout_no_wrap(text, regular(11.0), colour);
@@ -1176,7 +1476,7 @@ impl PosyApp {
 
         if flat_button(ui, Rect::from_min_size(pos2(WINDOW_SIZE[0] - 108.0, y - 10.0), vec2(92.0, 20.0)), "Rescan MIDI", false, true) {
             self.midi = MidiInputs::default();
-            self.midi = midi::connect_all(&self.messages);
+            self.midi = midi::connect_all(&self.messages, &self.mapped);
             let count = self.midi.names.len();
             self.say(format!("Found {count} MIDI input{}", if count == 1 { "" } else { "s" }));
         }
@@ -1289,6 +1589,17 @@ impl PosyApp {
             self.progression = progression_index("house-deep");
             self.rhythm = rhythm_index("piano").unwrap_or(0);
             self.toggle_playing();
+            if self.screenshot_map {
+                // MAP mode with a few controls mapped and one chosen.
+                self.map.set(midimap::HOLD, Source::Note(40));
+                self.map.set(midimap::FIRST_KNOB + 6, Source::Cc(21));
+                self.map.set(midimap::FIRST_STEP + 2, Source::Note(37));
+                self.map.set(midimap::FIRST_STEP + 2, Source::Key(b'Q' as u16));
+                self.map.set(midimap::FIRST_PAD + 1, Source::Key(midimap::KEY_F1 + 4));
+                self.playing = false;
+                self.set_map_mode(true);
+                self.choose_map_target(Some(midimap::FIRST_CHORD + 3));
+            }
             if self.screenshot_dialog {
                 self.params.reverb = 0.6;
                 self.dialog = Dialog::SaveAs { name: "My Felt Keys".into(), focus: true };
@@ -1329,7 +1640,9 @@ impl eframe::App for PosyApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.frame += 1;
         self.fit_to_window(ctx);
+        self.handle_map_events();
         self.handle_computer_keys(ctx);
+        self.map_rects = [None; midimap::COUNT];
 
         let display = match self.display.lock() {
             Ok(guard) => *guard,
@@ -1355,6 +1668,9 @@ impl eframe::App for PosyApp {
             self.knob_panel(ui, Rect::from_min_size(pos2(16.0, 348.0), vec2(908.0, 118.0)));
             self.keyboard(ui, Rect::from_min_size(pos2(16.0, 478.0), vec2(908.0, 118.0)), &display);
             self.footer(ui);
+            if self.map_mode {
+                self.map_overlay(ui);
+            }
         });
 
         self.dialogs(ctx);
@@ -1364,11 +1680,7 @@ impl eframe::App for PosyApp {
             self.export_midi(action, ctx, frame);
         }
 
-        if self.sent_params != Some(self.params) {
-            self.params = self.params.sanitised();
-            self.send(Msg::Params(self.params));
-            self.sent_params = Some(self.params);
-        }
+        self.send_params();
         if self.sent_tempo != self.tempo {
             self.send(Msg::Tempo(self.tempo));
             self.sent_tempo = self.tempo;
@@ -1761,6 +2073,44 @@ fn knob(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MAP mode relies on this: its marks are drawn after the controls, over them,
+    /// and must take the clicks that would otherwise press the control beneath.
+    #[test]
+    fn what_is_drawn_last_takes_the_click_from_what_lies_beneath() {
+        use std::cell::Cell;
+
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(50.0, 50.0));
+        let at = pos2(30.0, 30.0);
+        let (beneath, on_top) = (Cell::new(0), Cell::new(0));
+
+        let frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(200.0, 200.0))), events, ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    // As a chord button senses the mouse, then the mark over it.
+                    let control = ui.interact(rect, ui.id().with("control"), Sense::click_and_drag());
+                    let mark = ui.interact(rect, ui.id().with("mark"), Sense::click_and_drag());
+                    if control.is_pointer_button_down_on() || control.clicked() {
+                        beneath.set(beneath.get() + 1);
+                    }
+                    if mark.clicked() {
+                        on_top.set(on_top.get() + 1);
+                    }
+                });
+            });
+        };
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+
+        frame(vec![]);
+        frame(vec![egui::Event::PointerMoved(at)]);
+        frame(vec![button(true)]);
+        frame(vec![]);
+        frame(vec![button(false)]);
+        frame(vec![]);
+        assert_eq!((beneath.get(), on_top.get()), (0, 1));
+    }
 
     #[test]
     fn a_tap_of_space_starts_and_stops() {

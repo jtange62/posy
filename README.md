@@ -77,6 +77,28 @@ The column on the right is about the key you are playing in.
 - **Keyboard dots.** With Key lock on, a dot marks each key that belongs to the key,
   coral for the home note.
 
+## Mapping pads, knobs and keys (MAP)
+
+Click **MAP** in the header and every control that can be mapped is marked. Click one,
+then press the pad, turn the knob or type the key that should work it; its tag shows what
+it is mapped to. Click MAP again, or press Esc, when you are done.
+
+- **What can be mapped:** Play and HOLD, each chord of the chosen progression, the seven
+  chords of the key, the eight chord pads, Chord / Strum / Arp, preset previous and next,
+  and the eight knobs.
+- **What it can be mapped to:** a MIDI note (a pad or a key of your controller), a MIDI
+  controller (a knob, or a button that sends one: it is down in its top half), or a
+  typing key: a letter, a digit or F1 to F12. A control can have one MIDI source and one
+  typing key. A knob only follows a controller.
+- **Clearing:** Delete or Backspace clears the chosen control; right-clicking a marked
+  control clears it too.
+- A mapped note or controller no longer plays: it works its control instead, on any MIDI
+  channel. The sustain pedal and Space cannot be mapped. In the plugin Space always goes
+  to the DAW, and typing keys only reach Posy while its window has the keyboard, so in a
+  DAW a pad is the dependable choice.
+- The mappings are kept in `Documents/Posy/midi-map.json`, shared by the plugin (every
+  instance) and the Rust app. Each reads the file when it opens.
+
 ## Presets
 
 The preset bar under the header works the same in the plugin and the Rust app.

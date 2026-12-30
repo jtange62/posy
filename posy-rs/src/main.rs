@@ -11,6 +11,7 @@ mod engine;
 mod fx;
 mod key;
 mod midi;
+mod midimap;
 mod performer;
 mod presets;
 mod synth;
@@ -24,6 +25,7 @@ fn main() -> eframe::Result {
     let mut screenshot: Option<PathBuf> = None;
     let mut screenshot_dialog = false;
     let mut screenshot_idle = false;
+    let mut screenshot_map = false;
     let mut size: Option<[f32; 2]> = None;
 
     while let Some(arg) = args.next() {
@@ -33,6 +35,8 @@ fn main() -> eframe::Result {
             screenshot_dialog = true;
         } else if arg == "--show-idle" {
             screenshot_idle = true;
+        } else if arg == "--show-map" {
+            screenshot_map = true;
         } else if arg == "--size" {
             // For screenshots at another window size, as WIDTHxHEIGHT.
             size = args.next().and_then(|text| {
@@ -60,5 +64,5 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
 
-    eframe::run_native("Posy", options, Box::new(move |cc| Ok(Box::new(ui::PosyApp::new(cc, screenshot, screenshot_dialog, screenshot_idle)))))
+    eframe::run_native("Posy", options, Box::new(move |cc| Ok(Box::new(ui::PosyApp::new(cc, screenshot, screenshot_dialog, screenshot_idle, screenshot_map)))))
 }

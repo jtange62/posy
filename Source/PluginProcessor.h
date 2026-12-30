@@ -1,6 +1,7 @@
 #pragma once
 
 #include "KeyTools.h"
+#include "MidiMap.h"
 #include "ParamIds.h"
 #include "Performer.h"
 #include "Presets.h"
@@ -13,10 +14,12 @@
 #include <array>
 #include <vector>
 
-class PosyProcessor final : public juce::AudioProcessor
+class PosyProcessor final : public juce::AudioProcessor,
+                            private juce::Timer
 {
 public:
     PosyProcessor();
+    ~PosyProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -81,6 +84,34 @@ public:
         invalid one if there is no progression or it could not be written. */
     juce::File writeProgressionMidi (const juce::File& folder) const;
 
+    //==============================================================================
+    // Mapping: pads, knobs and typing keys that work Posy's controls.
+
+    /** Which control each mapped pad, knob and key works. Change it with setMapping and clearMapping. */
+    const posy::MidiMap& mappings() const   { return midiMap; }
+    /** Maps a control and saves the mappings. */
+    void setMapping (int target, posy::MapSource);
+    void clearMapping (int target);
+    /** Reads the mappings again from their file. */
+    void reloadMappings();
+
+    /** While a control is being learnt, the next note or controller that arrives
+        is kept for takeLearned instead of being played. -1 ends it. */
+    void setLearnTarget (int target);
+    posy::MapSource takeLearned();
+
+    /** Presses or lets go of a mapped control, as its typing key does. */
+    void triggerMapped (int target, bool down);
+    /** Carries out what mapped pads and knobs asked for that has to wait for the
+        message thread: settings, mostly. A timer calls this; tests call it themselves. */
+    void applyMappedChanges();
+    /** The chord of the progression held through a mapping, by its place, or -1. */
+    int mappedStep() const                  { return mappedStepShown.load (std::memory_order_relaxed); }
+
+    /** Moves to the next or the previous preset, through the built-in ones and then your own. */
+    void stepPreset (int direction);
+    juce::File presetFolder { posy::userPresetFolder() };   // where your own presets are kept
+
     juce::AudioProcessorValueTreeState apvts;
     juce::MidiKeyboardState keyboardState;   // keys from the on-screen keyboard and from the host
     posy::Performer performer;
@@ -90,6 +121,59 @@ private:
     posy::PerformSettings readPerformSettings() const;
     float param (const char* id) const;
     void processDelay (juce::AudioBuffer<float>&, double bpm);
+
+    void timerCallback() override   { applyMappedChanges(); }
+    void saveMappings() const;
+    void setPlain (const char* paramId, float plainValue);
+    void handleMappedInput (juce::MidiBuffer&);
+    bool handleMappedMessage (const juce::MidiMessage&, int time, juce::MidiBuffer& out);
+    void pressMapped (int target, bool down, int velocity, int time, juce::MidiBuffer& out);
+    void changeMapped (int target);
+
+    /** A few numbers passed from one thread to one other without locking. */
+    struct MapQueue
+    {
+        static constexpr unsigned size = 64;
+
+        bool push (int value)
+        {
+            const unsigned end = written.load (std::memory_order_relaxed);
+            if (end - read.load (std::memory_order_acquire) >= size)
+                return false;
+
+            items[end % size] = value;
+            written.store (end + 1, std::memory_order_release);
+            return true;
+        }
+
+        bool pop (int& value)
+        {
+            const unsigned start = read.load (std::memory_order_relaxed);
+            if (start == written.load (std::memory_order_acquire))
+                return false;
+
+            value = items[start % size];
+            read.store (start + 1, std::memory_order_release);
+            return true;
+        }
+
+        bool isEmpty() const   { return read.load (std::memory_order_relaxed) == written.load (std::memory_order_relaxed); }
+
+        std::array<int, size> items {};
+        std::atomic<unsigned> read { 0 }, written { 0 };
+    };
+
+    posy::MidiMap midiMap;
+    std::atomic<int> learnTarget { -1 }, learned { -1 };   // learned: kind << 8 | number
+    MapQueue toAudio;      // presses from typing keys: target | down << 8
+    MapQueue toMessage;    // settings a mapped pad asked to change: the target
+    std::array<std::atomic<float>, posy::maptarget::numKnobs> knobWanted;   // where a mapped knob was turned to (0 to 1), or -1
+    std::atomic<bool> keyLockWanted { false };   // something mapped played the key's chords, which needs key lock
+    std::atomic<int> mappedStepShown { -1 };
+    std::array<bool, posy::maptarget::count> mappedDown {};   // audio thread from here down
+    std::array<int, posy::maptarget::numChords> mappedChordNote {};
+    int mappedStepHeld = -1;
+    juce::MidiBuffer mapScratch;
 
     std::atomic<int> chosenProgression { -1 }, playingStep { -1 }, chosenRhythm { 0 };
     std::atomic<bool> progressionPlaying { false }, waitingForHost { false };
