@@ -42,6 +42,10 @@ The column on the right is about the key you are playing in.
 - **Progressions.** Pick one from the list to see it in the current key; its chords
   turn a brighter teal on the circle and get an outline among the chord buttons. The
   play button loops it, one chord to a bar, at the tempo; the bar being played is lit.
+  In a DAW it follows the transport: while the DAW plays, the chords change on its bar
+  lines (bar one plays the first chord, and loops and jumps are followed), and when
+  the DAW stops the progression goes quiet and waits, starting again with playback.
+  With the DAW stopped, the play button previews the progression on its own.
   Major and minor keys each have their own list. The chords go through the same chord
   engine as the keys, so the pads (m7, 9 ...), Strum and Arp all apply to them.
 - **Genres.** The list is grouped: Classic, Hip hop, Trap, House, R&B and Lo-fi. The

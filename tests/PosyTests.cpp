@@ -325,6 +325,76 @@ void testKey()
             pattern += std::to_string (events[i].time) + (events[i].down ? "d " : "u ");
         check (pattern == "0d 400u 400d 800u 800d ", "A repeated chord is struck again: " + pattern);
 
+        // Following a host: bar n of the host plays step n, changing on its bar lines.
+        {
+            ProgressionPlayer synced;
+            std::string syncedDowns;
+            int syncedUps = 0;
+            const double samplesPerBeat = 24000.0;
+
+            // Joined a beat and a half into the host's third bar, then on for six bars.
+            const int startSample = (int) (9.5 * samplesPerBeat);
+            for (int sample = startSample; sample < startSample + 6 * bar; sample += block)
+            {
+                const double beats = sample / samplesPerBeat;
+                const auto hostBar = (long long) std::floor (beats / 4.0);
+                const int n = synced.processSynced (inC, 4, block, 48000.0, 120.0, hostBar, beats - 4.0 * (double) hostBar, 4.0, events);
+                for (int i = 0; i < n; ++i)
+                {
+                    if (events[i].down)
+                        syncedDowns += std::to_string (sample + events[i].time) + ":" + std::to_string (events[i].note) + " ";
+                    else
+                        ++syncedUps;
+                }
+            }
+
+            check (syncedDowns == "228000:69 288000:65 384000:60 480000:67 576000:69 672000:65 768000:60 ",
+                   "It joins in the host's third bar and changes on its bar lines: " + syncedDowns);
+            check (syncedUps == 6 && synced.step() == 0, "with one chord held at a time");
+
+            // The host jumps (a loop, or the user clicking in the timeline).
+            int n = synced.processSynced (inC, 4, block, 48000.0, 120.0, 13, 2.0, 4.0, events);
+            check (n == 2 && ! events[0].down && events[1].down && events[1].note == 67 && events[1].time == 0 && synced.step() == 1,
+                   "A jump to bar fourteen plays the second chord at once");
+            n = synced.processSynced (inC, 4, block, 48000.0, 120.0, 13, 2.02, 4.0, events);
+            check (n == 0, "and then holds it");
+
+            // A block that starts a hair short of a bar line already crossed is the new bar, not the old one again.
+            n = synced.processSynced (inC, 4, 48000, 48000.0, 120.0, 13, 3.0, 4.0, events);
+            check (n == 2 && events[1].time == 24000 && events[1].note == 69, "The bar line falls mid-block");
+            n = synced.processSynced (inC, 4, block, 48000.0, 120.0, 13, 3.999, 4.0, events);
+            check (n == 0 && synced.step() == 2, "A block that starts just short of a bar line already crossed changes nothing");
+            n = synced.processSynced (inC, 4, block, 48000.0, 120.0, 14, 0.019, 4.0, events);
+            check (n == 0 && synced.step() == 2, "nor does the next one");
+
+            // Before the start of the timeline (a count-in), and other time signatures.
+            ProgressionPlayer early;
+            n = early.processSynced (inC, 4, block, 48000.0, 120.0, -1, 3.0, 4.0, events);
+            check (n == 1 && events[0].note == 65 && early.step() == 3, "The bar before bar one plays the last chord");
+
+            ProgressionPlayer waltz;
+            n = waltz.processSynced (inC, 4, 96000, 48000.0, 120.0, 0, 0.0, 3.0, events);
+            check (n == 3 && events[0].time == 0 && events[2].down && events[2].time == 72000 && events[2].note == 67, "In 3/4 a bar is three beats");
+
+            // Repeated chords are struck again on each bar line, and stopping lets go.
+            ProgressionPlayer again;
+            n = again.processSynced (same, 3, 1000, 1000.0, 600.0, 0, 0.0, 4.0, events);
+            std::string struck;
+            for (int i = 0; i < n; ++i)
+                struck += std::to_string (events[i].time) + (events[i].down ? "d " : "u ");
+            check (struck == "0d 400u 400d 800u 800d ", "A repeated chord is struck again on the bar line: " + struck);
+            n = again.processSynced (same, 0, 1000, 1000.0, 600.0, 3, 0.0, 4.0, events);
+            check (n == 1 && ! events[0].down && again.step() == -1, "Stopping lets go when following a host too");
+
+            // Handing over between counting and following keeps the chord that is held.
+            ProgressionPlayer handover;
+            handover.process (inC, 4, block, 48000.0, 120.0, events);
+            n = handover.processSynced (inC, 4, block, 48000.0, 120.0, 0, 1.0, 4.0, events);
+            check (n == 2 && events[1].note == 60, "When the host starts, the chord is struck with it");
+            n = handover.process (inC, 4, block, 48000.0, 120.0, events);
+            check (n == 0 && handover.step() == 0, "Going back to counting carries on from the same bar");
+        }
+
         // What a bar adds to its chord travels with the key press.
         ProgressionPlayer coloured;
         const ProgressionStep sevenths[] = { { 62, extMin7 }, { 67, extMin7 | ext9 } };

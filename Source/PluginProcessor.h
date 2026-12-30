@@ -58,6 +58,9 @@ public:
     bool isProgressionPlaying() const     { return progressionPlaying.load (std::memory_order_relaxed); }
     /** The bar of the progression being played, or -1. */
     int progressionStep() const           { return playingStep.load (std::memory_order_relaxed); }
+    /** True while the progression is switched on but silent because the host's
+        playback, which it had been following, has stopped. It starts again with the host. */
+    bool isWaitingForHost() const         { return waitingForHost.load (std::memory_order_relaxed); }
 
     /** Writes the chosen progression, in the current key and voicing, to a MIDI
         file in `folder`, ready to be dragged into a DAW. Returns the file, or an
@@ -75,8 +78,9 @@ private:
     void processDelay (juce::AudioBuffer<float>&, double bpm);
 
     std::atomic<int> chosenProgression { -1 }, playingStep { -1 };
-    std::atomic<bool> progressionPlaying { false };
+    std::atomic<bool> progressionPlaying { false }, waitingForHost { false };
     posy::ProgressionPlayer progressionPlayer;
+    bool followedHost = false;   // audio thread: the progression was last played along with the host
 
     posy::SynthSettings synthSettings;
     juce::Synthesiser synth;

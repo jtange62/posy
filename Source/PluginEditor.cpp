@@ -573,10 +573,21 @@ void KeyChordStrip::mouseExit (const juce::MouseEvent&)
 }
 
 //==============================================================================
+void PlayButton::setWaiting (bool shouldWait)
+{
+    if (waiting != shouldWait)
+    {
+        waiting = shouldWait;
+        setTooltip (waiting ? "Waiting for your DAW to play. Click to switch the progression off." : juce::String());
+        repaint();
+    }
+}
+
 void PlayButton::paintButton (juce::Graphics& g, bool over, bool down)
 {
     const bool playing = getToggleState();
-    auto fill = playing ? colours::coral : colours::pad;
+    const bool outlined = playing && waiting;
+    auto fill = playing && ! waiting ? colours::coral : colours::pad;
     if (down)                       fill = fill.darker (0.12f);
     else if (over && isEnabled())   fill = fill.brighter (0.1f);
 
@@ -584,8 +595,14 @@ void PlayButton::paintButton (juce::Graphics& g, bool over, bool down)
     g.setColour (fill);
     g.fillRoundedRectangle (area.reduced (0.5f), 7.0f);
 
+    if (outlined)
+    {
+        g.setColour (colours::coral);
+        g.drawRoundedRectangle (area.reduced (1.25f), 6.5f, 1.5f);
+    }
+
     const auto centre = area.getCentre();
-    g.setColour (playing ? colours::background : isEnabled() ? colours::text : colours::muted.darker (0.35f));
+    g.setColour (outlined ? colours::coral : playing ? colours::background : isEnabled() ? colours::text : colours::muted.darker (0.35f));
 
     if (playing)
     {
@@ -917,6 +934,7 @@ void PosyEditor::updateKeySection (uint32_t chordBits, bool chordChanged)
     }
 
     const bool playing = processor.isProgressionPlaying();
+    const bool waiting = playing && processor.isWaitingForHost();
     const int step = playing ? processor.progressionStep() : -1;
     const bool keyChanged = firstUpdate || keyRoot != lastKeyRoot || scaleIndex != lastScale;
 
@@ -973,9 +991,10 @@ void PosyEditor::updateKeySection (uint32_t chordBits, bool chordChanged)
     if (keyChanged || keyLock != lastKeyLock)
         keyboard.setScaleShown (keyLock, keyRoot, scale);
 
-    if (firstUpdate || playing != lastPlaying || step != lastStep)
+    if (firstUpdate || playing != lastPlaying || waiting != lastWaiting || step != lastStep)
     {
         playButton.setToggleState (playing, juce::dontSendNotification);
+        playButton.setWaiting (waiting);
         repaint (progressionPanel);
     }
 
@@ -990,6 +1009,7 @@ void PosyEditor::updateKeySection (uint32_t chordBits, bool chordChanged)
     lastKeyLock = keyLock;
     lastProgression = chosen;
     lastPlaying = playing;
+    lastWaiting = waiting;
     lastStep = step;
 }
 
@@ -1361,7 +1381,8 @@ void PosyEditor::paint (juce::Graphics& g)
             // Room under a single row to say what the MIDI handle is for.
             g.setColour (colours::muted);
             g.setFont (font (11.5f));
-            g.drawText ("Drag MIDI onto a track to keep these chords", stepsArea.withTrimmedTop (36).withHeight (28),
+            g.drawText (lastWaiting ? "Waiting for your DAW to play" : "Drag MIDI onto a track to keep these chords",
+                        stepsArea.withTrimmedTop (36).withHeight (28),
                         juce::Justification::centred, false);
         }
     }

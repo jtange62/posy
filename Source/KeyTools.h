@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -126,6 +127,14 @@ public:
         Returns how many events were written to `events` (room for maxEvents). */
     int process (const ProgressionStep* steps, int numSteps, int numSamples, double sampleRate, double bpm, Event* events);
 
+    /** The same, but following a host's timeline rather than counting for itself.
+        At the start of the block the host is `beatsIntoBar` quarter notes into
+        bar number `barIndex`, and a bar lasts `beatsPerBar` of them. Bar n plays
+        step n of the progression, so the chords change on the host's bar lines
+        and follow its loops and jumps. */
+    int processSynced (const ProgressionStep* steps, int numSteps, int numSamples, double sampleRate, double bpm,
+                       long long barIndex, double beatsIntoBar, double beatsPerBar, Event* events);
+
     /** The step being played, or -1. */
     int step() const { return held >= 0 ? currentStep : -1; }
 
@@ -136,6 +145,9 @@ private:
     unsigned heldExtensions = 0;
     int currentStep = 0;
     double position = 0.0;       // samples into the current step
+
+    static constexpr long long noBar = std::numeric_limits<long long>::min();
+    long long syncedBar = noBar; // the host bar being played, when following a host
 };
 
 //==============================================================================

@@ -36,6 +36,9 @@ void PosyProcessor::setProgression (int index)
 
 void PosyProcessor::setProgressionPlaying (bool shouldPlay)
 {
+    // Switching it on by hand always plays: along with the host if that is
+    // running, or freely as a preview if it is not.
+    waitingForHost.store (false);
     progressionPlaying.store (shouldPlay && chosenProgression.load() >= 0);
 }
 
@@ -301,11 +304,37 @@ void PosyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
     const int numSamples = buffer.getNumSamples();
     buffer.clear();
 
-    double bpm = 120.0;
+    // The host's tempo and, while it plays, where it is in its timeline.
+    double bpm = 120.0, beatsPerBar = 4.0;
+    bool hostPlaying = false, haveHostBeats = false, haveHostBarStart = false;
+    double hostBeats = 0.0, hostBarStart = 0.0;
+
     if (auto* hostPlayHead = getPlayHead())
+    {
         if (const auto position = hostPlayHead->getPosition())
+        {
             if (const auto hostBpm = position->getBpm())
                 bpm = juce::jlimit (20.0, 400.0, *hostBpm);
+
+            hostPlaying = position->getIsPlaying();
+
+            if (const auto beats = position->getPpqPosition())
+            {
+                hostBeats = *beats;
+                haveHostBeats = true;
+            }
+
+            if (const auto barStart = position->getPpqPositionOfLastBarStart())
+            {
+                hostBarStart = *barStart;
+                haveHostBarStart = true;
+            }
+
+            if (const auto signature = position->getTimeSignature())
+                if (signature->numerator > 0 && signature->denominator > 0)
+                    beatsPerBar = signature->numerator * 4.0 / signature->denominator;
+        }
+    }
 
     // A playing progression presses one key of the current key per bar, and says
     // what that bar adds to its chord (a seventh, a ninth).
@@ -321,8 +350,45 @@ void PosyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
             numSteps = posy::progressionSteps (all[(size_t) chosen], juce::roundToInt (param (ids::keyRoot)),
                                                (posy::Scale) juce::roundToInt (param (ids::scale)), steps);
 
+        // While the host plays, the progression follows its bar lines. When the
+        // host stops, the progression goes quiet until the host plays again. If
+        // the host was not playing to begin with, it runs freely as a preview.
+        const bool follow = numSteps > 0 && hostPlaying && haveHostBeats;
+
+        if (numSteps == 0)
+        {
+            followedHost = false;
+            waitingForHost.store (false, std::memory_order_relaxed);
+        }
+        else if (follow)
+        {
+            followedHost = true;
+            waitingForHost.store (false, std::memory_order_relaxed);
+        }
+        else if (followedHost)
+        {
+            followedHost = false;
+            waitingForHost.store (true, std::memory_order_relaxed);
+        }
+
+        if (waitingForHost.load (std::memory_order_relaxed))
+            numSteps = 0;
+
         posy::ProgressionPlayer::Event events[posy::ProgressionPlayer::maxEvents];
-        const int numEvents = progressionPlayer.process (steps, numSteps, numSamples, getSampleRate(), bpm, events);
+        int numEvents = 0;
+
+        if (follow)
+        {
+            // Prefer the host's own word on where the bar began; it copes with changes of time signature.
+            const bool useBarStart = haveHostBarStart && hostBeats - hostBarStart > -1.0e-9 && hostBeats - hostBarStart < beatsPerBar + 1.0e-6;
+            const auto bar = useBarStart ? std::llround (hostBarStart / beatsPerBar) : (long long) std::floor (hostBeats / beatsPerBar);
+            const double intoBar = useBarStart ? hostBeats - hostBarStart : hostBeats - (double) bar * beatsPerBar;
+            numEvents = progressionPlayer.processSynced (steps, numSteps, numSamples, getSampleRate(), bpm, bar, intoBar, beatsPerBar, events);
+        }
+        else
+        {
+            numEvents = progressionPlayer.process (steps, numSteps, numSamples, getSampleRate(), bpm, events);
+        }
 
         for (int i = 0; i < numEvents; ++i)
         {

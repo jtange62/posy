@@ -272,6 +272,104 @@ int main (int argc, char* argv[])
             midiFolder.deleteRecursively();
         }
 
+        // In a DAW the progression follows the transport. (A bar is 96000 samples: 187.5 blocks.)
+        {
+            struct Transport final : juce::AudioPlayHead
+            {
+                bool playing = false;
+                double beats = 0.0;
+
+                juce::Optional<PositionInfo> getPosition() const override
+                {
+                    PositionInfo info;
+                    info.setIsPlaying (playing);
+                    info.setBpm (120.0);
+                    info.setPpqPosition (beats);
+                    info.setPpqPositionOfLastBarStart (std::floor (beats / 4.0) * 4.0);
+                    info.setTimeSignature (juce::AudioPlayHead::TimeSignature { 4, 4 });
+                    return info;
+                }
+            };
+
+            Transport transport;
+            processor.setPlayHead (&transport);
+            const auto runHost = [&] (int blocks)
+            {
+                for (int i = 0; i < blocks; ++i)
+                {
+                    midi.clear();
+                    processor.processBlock (buffer, midi);
+                    if (transport.playing)
+                        transport.beats += 512.0 / 24000.0;
+                }
+            };
+
+            circle.onKeyChosen (0, false);
+            progressionList.setSelectedId (posy::progressionIndex ("pop") + 2, juce::sendNotificationSync);
+            pump (60);
+
+            // With the DAW stopped, Play previews the progression on its own.
+            play.onClick();
+            runHost (47);
+            check (chordNow() == "C" && ! processor.isWaitingForHost(), "With the DAW stopped, Play previews the progression");
+
+            // The DAW starts in the middle of its third bar: the third chord, then the fourth on the bar line.
+            transport.beats = 10.0;
+            transport.playing = true;
+            runHost (2);
+            check (chordNow() == "Am" && processor.progressionStep() == 2, "When the DAW plays, the progression joins at its bar, got " + chordNow());
+            runHost (91);
+            check (chordNow() == "Am", "It holds the chord to the end of the bar");
+            runHost (3);
+            check (chordNow() == "F" && processor.progressionStep() == 3, "and changes on the DAW's bar line, got " + chordNow());
+
+            // The DAW loops back to its first bar.
+            transport.beats = 0.0;
+            runHost (2);
+            check (chordNow() == "C" && processor.progressionStep() == 0, "A loop back to bar one plays the first chord, got " + chordNow());
+
+            // The DAW stops: the progression goes quiet but stays switched on, and says it is waiting.
+            transport.playing = false;
+            runHost (2);
+            pump (80);
+            check (chordNow().isEmpty() && processor.isProgressionPlaying() && processor.isWaitingForHost() && processor.progressionStep() == -1,
+                   "When the DAW stops the progression goes quiet and waits");
+            ok = save (*editor, folder.getChildFile ("posy-waiting.png")) && ok;
+
+            // The DAW plays again, from its second bar.
+            transport.beats = 4.0;
+            transport.playing = true;
+            runHost (2);
+            check (chordNow() == "G" && ! processor.isWaitingForHost(), "and starts again with the DAW, got " + chordNow());
+
+            // While it waits, one click switches it off; the next previews it.
+            transport.playing = false;
+            runHost (2);
+            play.onClick();
+            runHost (2);
+            check (! processor.isProgressionPlaying() && ! processor.isWaitingForHost() && chordNow().isEmpty(), "A click while it waits switches it off");
+            play.onClick();
+            runHost (2);
+            check (chordNow() == "C" && ! processor.isWaitingForHost(), "and another previews it again");
+
+            // Switched on while the DAW is already playing, it joins straight away.
+            play.onClick();
+            runHost (2);
+            transport.beats = 13.0;
+            transport.playing = true;
+            runHost (2);
+            check (chordNow().isEmpty(), "A progression that is off stays off when the DAW plays");
+            play.onClick();
+            runHost (2);
+            check (chordNow() == "F", "Switched on while the DAW plays, it joins at the DAW's bar, got " + chordNow());
+
+            play.onClick();
+            transport.playing = false;
+            runHost (2);
+            processor.setPlayHead (nullptr);
+            check (chordNow().isEmpty() && ! processor.isProgressionPlaying(), "Off again");
+        }
+
         // Minor keys have their own progressions, so the choice is cleared.
         circle.onKeyChosen (9, true);
         pump (80);
