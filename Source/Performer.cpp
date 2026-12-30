@@ -148,10 +148,22 @@ void Performer::handleMessage (const juce::MidiMessage& m, juce::MidiBuffer& out
             return;
         }
 
+        // A key can be held by hand and by the plugin at once. It stays down until both let go.
+        const unsigned holder = m.getChannel() == ownChannel ? 2u : 1u;
+        unsigned holders = 0;
         int kept = 0;
         for (int i = 0; i < numRoots; ++i)
+        {
             if (roots[(size_t) i].note != note)
                 roots[(size_t) kept++] = roots[(size_t) i];
+            else if (down)
+                holders = roots[(size_t) i].holders;                       // pressed again: it moves to the top
+            else if ((roots[(size_t) i].holders & ~holder) != 0)
+            {
+                roots[(size_t) kept] = roots[(size_t) i];                  // still held the other way
+                roots[(size_t) kept++].holders &= ~holder;
+            }
+        }
         numRoots = kept;
 
         if (down)
@@ -162,7 +174,7 @@ void Performer::handleMessage (const juce::MidiMessage& m, juce::MidiBuffer& out
                 --numRoots;
             }
 
-            roots[(size_t) numRoots++] = { note, juce::jlimit (1, 127, (int) m.getVelocity()) };
+            roots[(size_t) numRoots++] = { note, juce::jlimit (1, 127, (int) m.getVelocity()), holders | holder };
         }
 
         refresh (out, time, down);

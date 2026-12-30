@@ -66,7 +66,9 @@ public:
     /** Chooses the rhythm the progression is played in, by its place in the list. It is kept in the saved state. */
     void setRhythm (int index);
     int rhythm() const                    { return chosenRhythm.load (std::memory_order_relaxed); }
-    void setProgressionPlaying (bool);
+    /** Starts or stops the progression. While a host plays it joins at the host's own bar, or,
+        with fromFirstChord, plays its first chord now and moves on at the host's bar lines. */
+    void setProgressionPlaying (bool shouldPlay, bool fromFirstChord = false);
     bool isProgressionPlaying() const     { return progressionPlaying.load (std::memory_order_relaxed); }
     /** The bar of the progression being played, or -1. */
     int progressionStep() const           { return playingStep.load (std::memory_order_relaxed); }
@@ -93,6 +95,8 @@ private:
     std::atomic<bool> progressionPlaying { false }, waitingForHost { false };
     posy::ProgressionPlayer progressionPlayer;
     bool followedHost = false;
+    std::atomic<int> startRequest { 0 };   // 1 = start at the host's bar, 2 = start on the first chord
+    long long barOffset = 0;               // the host bar that plays the first chord (audio thread)
 
     // A chord held from the window, as note | extensions << 8, or -1: what is
     // wanted, and what the audio thread last acted on.

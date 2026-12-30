@@ -46,6 +46,9 @@ The column on the right is about the key you are playing in.
   ninth; that stops the progression if it is playing.
   The HOLD button beside the play button plays the progression from its first chord
   for as long as it is held down, and stops when you let go.
+  While the DAW plays, HOLD still starts on the first chord, and the chords change on the
+  DAW's bar lines. A key you are holding yourself is not let go when a chord of the same
+  note is pressed and released in the window.
   In a DAW it follows the transport: while the DAW plays, the chords change on its bar
   lines (bar one plays the first chord, and loops and jumps are followed), and when
   the DAW stops the progression goes quiet and waits, starting again with playback.

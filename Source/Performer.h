@@ -33,6 +33,11 @@ public:
     static constexpr int keyswitchLow = 36;
     static constexpr int keyswitchHigh = 48;
     static constexpr int numKeyswitches = 8;
+
+    /** Notes on this MIDI channel are keys the plugin presses itself (a playing progression, a chord
+        held from the window). They are counted apart from keys played by hand, so letting one go
+        does not let go of the same key held the other way. */
+    static constexpr int ownChannel = 16;
     static constexpr std::array<int, numKeyswitches> keyswitchNotes { 36, 38, 40, 41, 43, 45, 47, 48 };
 
     /** Index into keyswitchNotes for a note, or -1. Order: Maj, Min, Sus, Dim, 6, m7, M7, 9. */
@@ -65,7 +70,7 @@ public:
     std::atomic<uint32_t> heldKeyswitches { 0 };
 
 private:
-    struct Root { int note = 0; int velocity = 100; };
+    struct Root { int note = 0; int velocity = 100; unsigned holders = 0; };  // holders: 1 = by hand, 2 = by the plugin
     struct Pending { int note = 0; int velocity = 100; int delay = 0; };
 
     void handleMessage (const juce::MidiMessage&, juce::MidiBuffer& out, int time);

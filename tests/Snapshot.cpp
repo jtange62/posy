@@ -261,6 +261,27 @@ int main (int argc, char* argv[])
             run (3);
             check (chordNow().isEmpty(), "A click elsewhere in the panel plays nothing");
 
+            // A key held by hand is not let go by pressing and releasing the pill of the same chord.
+            {
+                processor.keyboardState.noteOn (1, 62, 0.8f);
+                run (3);
+                check (chordNow() == "Dm", "A D held by hand in C major is Dm, got " + chordNow());
+                posyEditor->pressStep (0);
+                run (3);
+                check (chordNow() == "Dm9", "Its pill adds the ninth, got " + chordNow());
+                posyEditor->releaseStep();
+                run (3);
+                check (chordNow() == "Dm", "Letting go of the pill leaves the held key sounding, plain again, got " + chordNow());
+                processor.keyboardState.noteOff (1, 62, 0.0f);
+                run (3);
+                check (chordNow().isEmpty(), "and it stops when the key is let go");
+                processor.keyboardState.noteOn (1, 62, 0.8f);
+                run (3);
+                check (chordNow() == "Dm", "Pressed again it is plain, got " + chordNow());
+                processor.keyboardState.noteOff (1, 62, 0.0f);
+                run (3);
+            }
+
             // The window resizes, and everything in it scales to fit.
             {
                 auto& holdButton = *editor->findChildWithID ("progressionHold");
@@ -488,6 +509,29 @@ int main (int argc, char* argv[])
             play.onClick();
             runHost (2);
             check (chordNow() == "F", "Switched on while the DAW plays, it joins at the DAW's bar, got " + chordNow());
+
+            // HOLD while the DAW plays starts on the first chord, and moves on at the DAW's bar lines.
+            {
+                play.onClick();
+                runHost (2);
+                auto& hold = *dynamic_cast<juce::Button*> (editor->findChildWithID ("progressionHold"));
+                transport.beats = 10.0;   // the middle of the DAW's third bar
+                hold.setState (juce::Button::buttonDown);
+                runHost (2);
+                check (chordNow() == "C" && processor.progressionStep() == 0, "HOLD while the DAW plays starts on the first chord, got " + chordNow());
+                runHost (91);
+                check (chordNow() == "C", "It holds that chord to the DAW's bar line");
+                runHost (3);
+                check (chordNow() == "G" && processor.progressionStep() == 1, "and goes on to the second chord there, got " + chordNow());
+                hold.setState (juce::Button::buttonNormal);
+                runHost (2);
+                check (chordNow().isEmpty() && ! processor.isProgressionPlaying(), "Letting go of HOLD stops it");
+
+                // Play still joins at the DAW's own bar afterwards (now its fourth).
+                play.onClick();
+                runHost (2);
+                check (chordNow() == "F" && processor.progressionStep() == 3, "Play afterwards joins at the DAW's bar again, got " + chordNow());
+            }
 
             play.onClick();
             transport.playing = false;

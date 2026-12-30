@@ -80,6 +80,11 @@ impl Default for PerformSettings {
 pub enum KeyEvent {
     Down { note: u8, velocity: u8 },
     Up { note: u8 },
+    /// The same, for keys the app presses itself (a playing progression, a chord held from the
+    /// window). They are counted apart from keys played by hand, so letting one go does not let
+    /// go of the same key held the other way.
+    OwnDown { note: u8, velocity: u8 },
+    OwnUp { note: u8 },
     /// Pad index: 0..3 = Maj, Min, Sus, Dim; 4..7 = 6, m7, M7, 9.
     Pad { index: usize, down: bool },
     /// What a playing progression adds to the chords from here on (EXT_ bits).
@@ -116,7 +121,12 @@ pub fn keyswitch_index(note: u8) -> Option<usize> {
 struct Root {
     note: u8,
     velocity: u8,
+    /// Who holds it: BY_HAND, BY_APP or both.
+    holders: u8,
 }
+
+const BY_HAND: u8 = 1;
+const BY_APP: u8 = 2;
 
 #[derive(Clone, Copy, Default)]
 struct Pending {
@@ -272,8 +282,10 @@ impl Performer {
 
     fn handle(&mut self, event: KeyEvent, out: &mut Vec<Timed<NoteEvent>>, time: usize) {
         match event {
-            KeyEvent::Down { note, velocity } => self.key(note, Some(velocity), out, time),
-            KeyEvent::Up { note } => self.key(note, None, out, time),
+            KeyEvent::Down { note, velocity } => self.key(note, Some(velocity), BY_HAND, out, time),
+            KeyEvent::Up { note } => self.key(note, None, BY_HAND, out, time),
+            KeyEvent::OwnDown { note, velocity } => self.key(note, Some(velocity), BY_APP, out, time),
+            KeyEvent::OwnUp { note } => self.key(note, None, BY_APP, out, time),
             KeyEvent::Pad { index, down } => {
                 if index < 8 {
                     if down {
@@ -309,7 +321,7 @@ impl Performer {
         }
     }
 
-    fn key(&mut self, note: u8, velocity: Option<u8>, out: &mut Vec<Timed<NoteEvent>>, time: usize) {
+    fn key(&mut self, note: u8, velocity: Option<u8>, holder: u8, out: &mut Vec<Timed<NoteEvent>>, time: usize) {
         let note = note.min(127);
         let down = velocity.is_some();
 
@@ -325,13 +337,25 @@ impl Performer {
             return;
         }
 
-        self.roots.retain(|r| r.note != note);
+        // A key can be held by hand and by the app at once. It stays down until both let go.
+        let mut holders = 0;
+        self.roots.retain_mut(|root| {
+            if root.note != note {
+                return true;
+            }
+            if down {
+                holders = root.holders; // pressed again: it moves to the top
+                return false;
+            }
+            root.holders &= !holder;
+            root.holders != 0 // still held the other way
+        });
 
         if let Some(velocity) = velocity {
             if self.roots.len() == MAX_ROOTS {
                 self.roots.remove(0);
             }
-            self.roots.push(Root { note, velocity: velocity.clamp(1, 127) });
+            self.roots.push(Root { note, velocity: velocity.clamp(1, 127), holders: holders | holder });
         }
 
         self.refresh(out, time, down);
@@ -724,6 +748,46 @@ mod tests {
         h.release(38);
         h.run(256);
         assert!(h.sounding.is_empty());
+    }
+
+    #[test]
+    fn a_key_held_by_hand_and_by_the_app_sounds_until_both_let_go() {
+        let mut h = Harness::default();
+        let own = |h: &mut Harness, down: bool| {
+            let event = if down { KeyEvent::OwnDown { note: 60, velocity: 96 } } else { KeyEvent::OwnUp { note: 60 } };
+            h.input.push(Timed { time: 0, event });
+            h.run(256);
+        };
+        h.press(60);
+        h.run(256);
+        own(&mut h, true);
+        own(&mut h, false);
+        assert!(!h.sounding.is_empty(), "the hand still holds it");
+        h.release(60);
+        h.run(256);
+        assert!(h.sounding.is_empty());
+
+        // The other way round.
+        own(&mut h, true);
+        h.press(60);
+        h.run(256);
+        h.release(60);
+        h.run(256);
+        assert!(!h.sounding.is_empty(), "the app still holds it");
+        own(&mut h, false);
+        assert!(h.sounding.is_empty() && !h.double_on && !h.off_without_on);
+
+        // Twice by hand is still one hold, and a stray release does nothing.
+        h.press(60);
+        h.run(256);
+        h.press(60);
+        h.run(256);
+        h.release(60);
+        h.run(256);
+        assert!(h.sounding.is_empty());
+        h.release(60);
+        own(&mut h, false);
+        assert!(h.sounding.is_empty() && !h.off_without_on);
     }
 
     #[test]

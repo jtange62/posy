@@ -315,21 +315,31 @@ impl Engine {
         right.fill(0.0);
 
         // The progression presses its keys after any that arrived from outside.
+        let from_outside = self.keys.len();
         self.player.process(self.progression.as_ref(), &RHYTHMS[self.rhythm], &mut self.keys, n, self.sample_rate as f64, self.tempo);
+
+        // Its keys are the app's own: they are counted apart from the same keys held by hand.
+        for key in &mut self.keys[from_outside..] {
+            key.event = match key.event {
+                KeyEvent::Down { note, velocity } => KeyEvent::OwnDown { note, velocity },
+                KeyEvent::Up { note } => KeyEvent::OwnUp { note },
+                other => other,
+            };
+        }
 
         // A chord held from the window goes down after anything the progression let go of.
         if self.audition != self.auditioned {
             let mut events = [None; 4];
             if let Some((note, _)) = self.auditioned {
-                events[0] = Some(KeyEvent::Up { note });
                 if self.audition.is_none() && self.player.step().is_none() {
-                    // Keys played by hand are plain again.
-                    events[1] = Some(KeyEvent::Colour { extensions: 0 });
+                    // Keys played by hand are plain again, one still held included.
+                    events[0] = Some(KeyEvent::Colour { extensions: 0 });
                 }
+                events[1] = Some(KeyEvent::OwnUp { note });
             }
             if let Some((note, extensions)) = self.audition {
                 events[2] = Some(KeyEvent::Colour { extensions });
-                events[3] = Some(KeyEvent::Down { note, velocity: 96 });
+                events[3] = Some(KeyEvent::OwnDown { note, velocity: 96 });
             }
             let mut at = self.keys.iter().position(|key| key.time > 0).unwrap_or(self.keys.len());
             for event in events.into_iter().flatten() {
@@ -634,6 +644,26 @@ mod progression_tests {
         engine.process(&mut left, &mut right);
         assert_eq!(name(&engine), "C");
         engine.handle(Msg::Key(KeyEvent::Up { note: 60 }));
+        engine.process(&mut left, &mut right);
+
+        // A key held by hand is not let go by pressing and releasing the pill of the same chord.
+        engine.handle(Msg::Key(KeyEvent::Down { note: 62, velocity: 100 }));
+        engine.process(&mut left, &mut right);
+        assert_eq!(name(&engine), "Dm");
+        engine.handle(Msg::Audition(Some(steps.get(0))));
+        engine.process(&mut left, &mut right);
+        assert_eq!(name(&engine), "Dm9");
+        engine.handle(Msg::Audition(None));
+        engine.process(&mut left, &mut right);
+        assert_eq!(name(&engine), "Dm", "the held key still sounds, plain again");
+        assert!(left.iter().any(|s| s.abs() > 0.01));
+        engine.handle(Msg::Key(KeyEvent::Up { note: 62 }));
+        engine.process(&mut left, &mut right);
+        assert_eq!(engine.display().chord, None);
+        engine.handle(Msg::Key(KeyEvent::Down { note: 62, velocity: 100 }));
+        engine.process(&mut left, &mut right);
+        assert_eq!(name(&engine), "Dm", "pressed again it is plain");
+        engine.handle(Msg::Key(KeyEvent::Up { note: 62 }));
         engine.process(&mut left, &mut right);
 
         // Pressed while the progression plays that very chord: the progression stops and the chord stays down.

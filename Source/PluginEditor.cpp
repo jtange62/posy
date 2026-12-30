@@ -814,7 +814,7 @@ PosyEditor::PosyEditor (PosyProcessor& p)
             holdDown = down;
             if (down)
                 setParameter (ids::keyLock, 1.0f);  // a progression is its key's own chords
-            processor.setProgressionPlaying (down);
+            processor.setProgressionPlaying (down, true);
         }
     };
 

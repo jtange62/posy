@@ -60,12 +60,18 @@ void PosyProcessor::setRhythm (int index)
     apvts.state.setProperty ("rhythm", juce::String (all[(size_t) index].id), nullptr);
 }
 
-void PosyProcessor::setProgressionPlaying (bool shouldPlay)
+void PosyProcessor::setProgressionPlaying (bool shouldPlay, bool fromFirstChord)
 {
     // Switching it on by hand always plays: along with the host if that is
     // running, or freely as a preview if it is not.
     waitingForHost.store (false);
-    progressionPlaying.store (shouldPlay && chosenProgression.load() >= 0);
+    const bool willPlay = shouldPlay && chosenProgression.load() >= 0;
+
+    // Asked of one that is already playing, it carries on from where it is.
+    if (willPlay && ! progressionPlaying.load())
+        startRequest.store (fromFirstChord ? 2 : 1);
+
+    progressionPlaying.store (willPlay);
 }
 
 //==============================================================================
@@ -410,16 +416,27 @@ void PosyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
         const auto& allRhythms = posy::rhythms();
         const auto* pattern = &allRhythms[(size_t) juce::jlimit (0, (int) allRhythms.size() - 1, chosenRhythm.load (std::memory_order_relaxed))];
 
+        // Where a progression that has just been switched on starts.
+        const int startRequested = numSteps > 0 ? startRequest.exchange (0, std::memory_order_relaxed) : 0;
+
         if (follow)
         {
             // Prefer the host's own word on where the bar began; it copes with changes of time signature.
             const bool useBarStart = haveHostBarStart && hostBeats - hostBarStart > -1.0e-9 && hostBeats - hostBarStart < beatsPerBar + 1.0e-6;
             const auto bar = useBarStart ? std::llround (hostBarStart / beatsPerBar) : (long long) std::floor (hostBeats / beatsPerBar);
             const double intoBar = useBarStart ? hostBeats - hostBarStart : hostBeats - (double) bar * beatsPerBar;
-            numEvents = progressionPlayer.processSynced (steps, numSteps, numSamples, getSampleRate(), bpm, bar, intoBar, beatsPerBar, events, pattern);
+
+            // HOLD plays the first chord in the bar it was pressed in; Play joins at the host's own bar.
+            if (startRequested != 0)
+                barOffset = startRequested == 2 ? (long long) bar : 0;
+
+            numEvents = progressionPlayer.processSynced (steps, numSteps, numSamples, getSampleRate(), bpm, (long long) bar - barOffset, intoBar, beatsPerBar, events, pattern);
         }
         else
         {
+            if (startRequested != 0)
+                barOffset = 0;
+
             numEvents = progressionPlayer.process (steps, numSteps, numSamples, getSampleRate(), bpm, events, pattern);
         }
 
@@ -430,11 +447,11 @@ void PosyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
             if (events[i].down)
             {
                 extensionChanges[numExtensionChanges++] = { time, events[i].extensions };
-                midi.addEvent (juce::MidiMessage::noteOn (1, events[i].note, (juce::uint8) 96), time);
+                midi.addEvent (juce::MidiMessage::noteOn (posy::Performer::ownChannel, events[i].note, (juce::uint8) 96), time);
             }
             else
             {
-                midi.addEvent (juce::MidiMessage::noteOff (1, events[i].note), time);
+                midi.addEvent (juce::MidiMessage::noteOff (posy::Performer::ownChannel, events[i].note), time);
             }
         }
 
@@ -450,7 +467,7 @@ void PosyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
         {
             if (auditioned >= 0)
             {
-                midi.addEvent (juce::MidiMessage::noteOff (1, auditioned & 0x7f), 0);
+                midi.addEvent (juce::MidiMessage::noteOff (posy::Performer::ownChannel, auditioned & 0x7f), 0);
 
                 if (wantedAudition < 0 && progressionPlayer.step() < 0)
                     extensionChanges[numExtensionChanges++] = { 0, 0u };
@@ -459,7 +476,7 @@ void PosyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
             if (wantedAudition >= 0)
             {
                 extensionChanges[numExtensionChanges++] = { 0, (unsigned) (wantedAudition >> 8) };
-                midi.addEvent (juce::MidiMessage::noteOn (1, wantedAudition & 0x7f, (juce::uint8) 96), 0);
+                midi.addEvent (juce::MidiMessage::noteOn (posy::Performer::ownChannel, wantedAudition & 0x7f, (juce::uint8) 96), 0);
             }
 
             auditioned = wantedAudition;
